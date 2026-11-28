@@ -103,11 +103,25 @@ describe("explain", () => {
   });
 
   it("points at the key for a 401", () => {
-    assert.match(explain(401, '{"detail":"Invalid API key"}'), /rejected the API key/);
+    assert.match(explain(401, '{"detail":"Invalid API key"}'), /mistyped or revoked/);
   });
 
-  it("points at the key for a 403", () => {
-    assert.match(explain(403, ""), /rejected the API key/);
+  it("tells a missing permission from a bad key", () => {
+    // Opposite remedies, and they used to share a message. eMe can scope a
+    // key to one kind of object now, so "rejected the API key" would send
+    // someone to re-paste a key that is perfectly good — or to revoke and
+    // re-mint it with the same scopes, and watch it fail again.
+    const message = explain(403, '{"detail":"not permitted to ingest email objects"}');
+
+    assert.match(message, /valid but not allowed/);
+    assert.match(message, /ingest:conversation/);
+    assert.ok(!message.includes("mistyped"));
+  });
+
+  it("keeps the server's own words on a 403", () => {
+    // The backend's detail names the bucket that was refused, which is the
+    // part that says WHY rather than merely what to do about it.
+    assert.match(explain(403, "not permitted to ingest email objects"), /ingest email objects/);
   });
 
   it("says a rate limit will sort itself out", () => {

@@ -156,7 +156,7 @@ describe("syncProvider", () => {
     const report = await syncProvider(fakeAdapter(), SETTINGS, { sleep: noSleep });
 
     assert.match(report.errors[0] ?? "", /401/);
-    assert.match(report.errors[0] ?? "", /rejected the API key/);
+    assert.match(report.errors[0] ?? "", /mistyped or revoked/);
     assert.match(report.errors[0] ?? "", /key is not valid/, "the server's own words survive");
   });
 

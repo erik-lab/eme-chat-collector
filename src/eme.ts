@@ -88,8 +88,20 @@ export function explain(status: number, body: string): string {
       `against the URL your eMe web client calls.`
     );
   }
-  if (status === 401 || status === 403) {
-    return `${status} — eMe rejected the API key. ${snippet(trimmed)}`;
+  if (status === 401) {
+    return `${status} — eMe did not accept the API key. It may be mistyped or revoked. ${snippet(trimmed)}`;
+  }
+  if (status === 403) {
+    // A valid key without the permission. Opposite remedy from a 401, and
+    // they used to share a message: eMe can now scope a key to one kind of
+    // object, so "rejected the API key" would send someone to re-paste a
+    // key that is perfectly good — or to revoke and re-mint it with the
+    // same scopes, and watch it fail again.
+    return (
+      `${status} — the key is valid but not allowed to do this. It needs the ` +
+      `'ingest:conversation' scope. A key's permissions cannot be widened, so ` +
+      `issue a new one and paste that. ${snippet(trimmed)}`
+    );
   }
   if (status === 429) {
     return `${status} — eMe's ingest rate limit. The next sync will carry on. ${snippet(trimmed)}`;
