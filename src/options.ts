@@ -88,8 +88,13 @@ $("connect").addEventListener("click", async () => {
   $("status").textContent = "Opening eMe…";
 
   try {
+    // `chrome.runtime.id` is undefined in a page whose extension has been
+    // reloaded underneath it. Read defensively so buildConnectUrl can say
+    // so, rather than passing undefined into a template and sending eMe a
+    // link that names an extension called "undefined".
+    const extensionId = chrome.runtime?.id ?? "";
     const redirectUri = chrome.identity.getRedirectURL("connect");
-    const opened = buildConnectUrl(clientUrl, redirectUri, chrome.runtime.id);
+    const opened = buildConnectUrl(clientUrl, redirectUri, extensionId);
     const redirected = await chrome.identity.launchWebAuthFlow({
       url: opened,
       interactive: true,

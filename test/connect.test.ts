@@ -10,8 +10,11 @@ import { describe, it } from "node:test";
 
 import { ConnectError, buildConnectUrl, parseConnectResult } from "../src/connect.js";
 
-const REDIRECT = "https://abcdefghijklmnop.chromiumapp.org/connect";
-const EXT_ID = "abcdefghijklmnop";
+// A real Chrome extension id: 32 letters, a-p. The first version of this
+// fixture used 16, which the id check then rejected — the fixture was
+// wrong, and nothing had been exercising its shape.
+const EXT_ID = "abcdefghijklmnopabcdefghijklmnop";
+const REDIRECT = `https://${EXT_ID}.chromiumapp.org/connect`;
 
 describe("buildConnectUrl", () => {
   it("appends to the base path, not to the origin", () => {
@@ -53,6 +56,46 @@ describe("buildConnectUrl", () => {
     assert.doesNotThrow(() => buildConnectUrl("http://localhost:5174/v2/", REDIRECT, EXT_ID));
   });
 
+  it("catches a page left open across a reload, before opening a window", () => {
+    // What actually happened on the first real connect. Reloading an
+    // extension invalidates the context of pages already open, so
+    // `chrome.runtime.id` is undefined there and the link went out naming
+    // an extension called "undefined".
+    //
+    // eMe refused it, correctly — its page checks that redirect_uri is
+    // exactly <extension_id>.chromiumapp.org, because anything looser is an
+    // open redirect. But all it could say was that the link did not name a
+    // valid extension, which reads as a fault in eMe when the extension
+    // sent the rubbish. The remedy is local, so the check belongs here.
+    assert.throws(() => buildConnectUrl("https://example.com/", REDIRECT, ""), {
+      name: "ConnectError",
+      message: /out of date.*reloaded.*open it again/s,
+    });
+    assert.throws(
+      () => buildConnectUrl("https://example.com/", REDIRECT, "undefined"),
+      /out of date/,
+    );
+  });
+
+  it("rejects an id that is not a Chrome extension id", () => {
+    // Chrome ids are 32 letters a-p. Anything else would be refused by eMe
+    // anyway; refusing here means the user hears why.
+    assert.throws(() => buildConnectUrl("https://example.com/", REDIRECT, "ABC123"), ConnectError);
+    assert.throws(
+      () => buildConnectUrl("https://example.com/", REDIRECT, "z".repeat(32)),
+      ConnectError,
+    );
+  });
+
+  it("catches a callback that does not match the extension's own id", () => {
+    // The same invariant eMe checks, checked where it can be explained.
+    assert.throws(
+      () =>
+        buildConnectUrl("https://example.com/", "https://somethingelse.chromiumapp.org/x", EXT_ID),
+      /does not match its own id/,
+    );
+  });
+
   it("says plainly when the address is not a URL", () => {
     assert.throws(() => buildConnectUrl("my eme", REDIRECT, EXT_ID), {
       message: /not a URL/,
@@ -62,7 +105,8 @@ describe("buildConnectUrl", () => {
 
 describe("parseConnectResult", () => {
   const client = "https://example.com/v2/";
-  const ok = `${REDIRECT}#key=eme_abc123&api_url=${encodeURIComponent("https://example.com/v2/api")}`;
+  const ok =
+    `${REDIRECT}#key=eme_abc123&api_url=${encodeURIComponent("https://example.com/v2/api")}`;
 
   it("reads the key and the API address", () => {
     assert.deepEqual(parseConnectResult(ok, client), {

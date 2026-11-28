@@ -226,6 +226,12 @@ read, so only the client knows who you are. It must:
 The extension refuses an `api_url` whose origin differs from the address you
 typed. You vouched for one server; that check is what holds the answer to it.
 
+**If Connect reports that the options page is out of date**, close it and
+reopen it from the toolbar. Reloading the extension invalidates the context
+of pages already open, so the page no longer knows its own id — which is
+also what a confusing "the link does not name a valid extension" from eMe
+used to mean.
+
 ### Entering the details by hand
 
 Enter your eMe **API** URL and a key,

@@ -43,6 +43,33 @@ export function buildConnectUrl(
   redirectUri: string,
   extensionId: string,
 ): string {
+  // Checked here, before the window opens, because eMe cannot say anything
+  // useful about it. Its page validates that `redirect_uri` is exactly
+  // `<extension_id>.chromiumapp.org` — rightly, since accepting anything
+  // else would be an open redirect — and all it can report is that the link
+  // did not name a valid extension. True, and unactionable: it reads as a
+  // fault in eMe when the extension sent the rubbish.
+  //
+  // The usual cause is an options page left open across a reload. Reloading
+  // an extension invalidates the context of pages already open, and
+  // `chrome.runtime.id` becomes undefined there, so the link goes out
+  // naming "undefined". Reopening the page fixes it, which is why it looks
+  // intermittent.
+  if (!/^[a-p]{32}$/.test(extensionId)) {
+    throw new ConnectError(
+      "This page is out of date — the extension was reloaded while it was " +
+        "open. Close this options page and open it again from the toolbar, " +
+        "then press Connect.",
+    );
+  }
+  if (!redirectUri.startsWith(`https://${extensionId}.chromiumapp.org/`)) {
+    // The same invariant eMe checks, checked where it can be explained.
+    throw new ConnectError(
+      `This extension's callback address (${redirectUri}) does not match its ` +
+        `own id. Reload the extension from chrome://extensions and try again.`,
+    );
+  }
+
   let base: URL;
   try {
     base = new URL(clientUrl);
