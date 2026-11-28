@@ -89,11 +89,23 @@ $("connect").addEventListener("click", async () => {
 
   try {
     const redirectUri = chrome.identity.getRedirectURL("connect");
+    const opened = buildConnectUrl(clientUrl, redirectUri, chrome.runtime.id);
     const redirected = await chrome.identity.launchWebAuthFlow({
-      url: buildConnectUrl(clientUrl, redirectUri, chrome.runtime.id),
+      url: opened,
       interactive: true,
     });
-    if (!redirected) throw new ConnectError("eMe closed without answering.");
+    if (!redirected) {
+      // Also what a wrong address looks like. The consent page lives at the
+      // client's own base path, so an eMe served under a prefix and given
+      // without it opens a 404 in a window that then just sits there — and
+      // "closed without answering" would send someone hunting for a fault
+      // in their eMe rather than checking what they typed.
+      throw new ConnectError(
+        `No answer from ${opened}. Either the window was closed, or that is ` +
+          `not where your eMe is — use the full address you open it at, ` +
+          `including any path such as /v2/.`,
+      );
+    }
 
     const { apiUrl, key } = parseConnectResult(redirected, clientUrl);
 
