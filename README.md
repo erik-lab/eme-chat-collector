@@ -34,7 +34,19 @@ because the list alone answers "has anything changed".
 | Role-prefixed transcript | Tool calls, tool results, attachment blobs |
 | First and last message times | Model reasoning (`thinking` / `thoughts`) |
 | Message count, model, link back | Branches you abandoned |
-| | Anything the extension does not recognise |
+| Its project, where it has one | Anything the extension does not recognise |
+
+**Projects** are collected where the provider exposes them, as
+`{id, name}`. Claude puts a project on the conversation's list row, name
+included. ChatGPT puts only an id on the conversation and keeps the names
+behind `/backend-api/gizmos/snorlax/sidebar`, an undocumented endpoint with
+an internal codename in its path — fetched once per run, and if it is ever
+gone a conversation loses its label rather than failing to collect. That
+asymmetry is the whole reason the dependency is acceptable; Gemini was
+declined because losing its endpoint loses everything.
+
+The id is kept alongside the name because a project can be renamed. The
+name is a snapshot from when the conversation was collected.
 
 Transforming at the edge is the most important thing this does. One short Grok
 exchange — a one-line question and a poem in reply — arrives carrying around

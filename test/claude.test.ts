@@ -299,7 +299,7 @@ describe("rendering mode", () => {
       return new Response(JSON.stringify(body), { status: 200 });
     }) as typeof fetch;
 
-    await claude.fetchConversation("c-1");
+    await claude.fetchConversation({ id: "c-1", title: "t", createdAt: "", updatedAt: "" });
 
     const detailUrl = urls.find((u) => u.includes("chat_conversations/"));
     assert.match(detailUrl ?? "", /rendering_mode=messages/);
@@ -346,5 +346,53 @@ describe("the root message's parent", () => {
 
     assert.equal(conversation.messageCount, 3);
     assert.ok(conversation.transcript.startsWith("User: how should we do this?"));
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+//
+// Claude puts `project: {name, uuid}` on the LIST row and not on the
+// conversation. That is why `fetchConversation` takes the summary rather
+// than an id: fetching by id alone could never have seen it.
+
+describe("projects", () => {
+  it("reads the project from a list row", () => {
+    const [row] = parseConversationList([
+      { ...LIST[0], project: { uuid: "p-1", name: "Addiction recovery game" } },
+    ]);
+
+    assert.deepEqual(row?.project, { id: "p-1", name: "Addiction recovery game" });
+  });
+
+  it("leaves project absent for a loose conversation", () => {
+    const [row] = parseConversationList(LIST);
+
+    assert.equal(row?.project, undefined);
+  });
+
+  it("keeps the id when a project has no readable name", () => {
+    // The id is the stable half. A name is a snapshot, and a project can be
+    // renamed; filtering wants the first, reading wants the second.
+    const [row] = parseConversationList([{ ...LIST[0], project: { uuid: "p-1" } }]);
+
+    assert.deepEqual(row?.project, { id: "p-1", name: null });
+  });
+
+  it("ignores a project with no id at all", () => {
+    const [row] = parseConversationList([{ ...LIST[0], project: { name: "nameless" } }]);
+
+    assert.equal(row?.project, undefined);
+  });
+
+  it("carries the project through to the stored conversation", () => {
+    const summary = { ...SUMMARY, project: { id: "p-1", name: "Research" } };
+
+    assert.deepEqual(buildConversation(summary, DETAIL).project, {
+      id: "p-1",
+      name: "Research",
+    });
   });
 });

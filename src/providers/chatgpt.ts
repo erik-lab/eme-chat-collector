@@ -21,7 +21,13 @@
  */
 
 import { ConversationEmpty, ProviderRequestError, ProviderShapeError } from "../types.js";
-import type { Conversation, ConversationSummary, Message, ProviderAdapter } from "../types.js";
+import type {
+  Conversation,
+  ConversationSummary,
+  Message,
+  ProjectRef,
+  ProviderAdapter,
+} from "../types.js";
 import { renderTranscript } from "../thread.js";
 import { PAGE_DELAY_MS, pace } from "../pace.js";
 
@@ -75,6 +81,79 @@ interface ChatGptMessage {
 
 export function conversationUrl(id: string): string {
   return `${ORIGIN}/c/${id}`;
+}
+
+/**
+ * Project names, which ChatGPT does not put on a conversation.
+ *
+ * A conversation carries `gizmo_id` and nothing readable. The names live
+ * behind `/backend-api/gizmos/snorlax/sidebar` — an endpoint with an
+ * internal codename in its path, undocumented and renameable without
+ * notice.
+ *
+ * Taking that dependency is defensible ONLY because of how it fails. If the
+ * endpoint disappears or changes shape, conversations still collect, still
+ * carry their project id, and lose a label. Compare Gemini's
+ * `batchexecute`, which was declined because losing it loses everything.
+ * A dependency that degrades is a different proposition from one that
+ * decides whether the feature works at all.
+ *
+ * Fetched once per run and cached briefly: one request, not one per
+ * conversation.
+ */
+const PROJECT_NAME_TTL_MS = 10 * 60 * 1000;
+let projectNames: { at: number; byId: Map<string, string> } | null = null;
+
+/** Test seam, and a way to force a refresh after a rename. */
+export function forgetProjectNames(): void {
+  projectNames = null;
+}
+
+/**
+ * Read a project's display name out of a sidebar entry.
+ *
+ * Several spellings tried because the field was never confirmed: the probe
+ * listed forty keys on a project and the name was not obviously among them,
+ * `display` being the likely holder. Guessing is acceptable here and
+ * nowhere else in this adapter, because the cost of guessing wrong is a
+ * missing label rather than a missing conversation.
+ */
+export function projectNameOf(entry: unknown): { id: string; name: string | null } | null {
+  const gizmo = ((entry as { gizmo?: unknown } | null)?.gizmo ?? entry) as Record<string, unknown>;
+  const id = gizmo?.id;
+  if (typeof id !== "string" || !id.startsWith("g-p-")) return null;
+
+  const display = gizmo.display as Record<string, unknown> | undefined;
+  for (const candidate of [display?.name, gizmo.name, gizmo.display_name, gizmo.title]) {
+    if (typeof candidate === "string" && candidate.trim()) {
+      return { id, name: candidate.trim() };
+    }
+  }
+  return { id, name: null };
+}
+
+async function projectRef(gizmoId: string, token: string): Promise<ProjectRef> {
+  let cached = projectNames;
+  if (cached === null || Date.now() - cached.at >= PROJECT_NAME_TTL_MS) {
+    const byId = new Map<string, string>();
+    try {
+      const body = await getJson(
+        "/backend-api/gizmos/snorlax/sidebar?conversations_per_gizmo=0&limit=100",
+        token,
+      );
+      for (const entry of (body as { items?: unknown[] })?.items ?? []) {
+        const found = projectNameOf(entry);
+        if (found?.name) byId.set(found.id, found.name);
+      }
+    } catch {
+      // The undocumented endpoint is gone or changed. Carry on with ids: a
+      // conversation without a project LABEL is worth far more than a
+      // conversation that failed to collect.
+    }
+    cached = { at: Date.now(), byId };
+    projectNames = cached;
+  }
+  return { id: gizmoId, name: cached.byId.get(gizmoId) ?? null };
 }
 
 /**
@@ -361,11 +440,16 @@ export const chatgpt: ProviderAdapter = {
     return [...byId.values()];
   },
 
-  async fetchConversation(id: string): Promise<Conversation> {
+  async fetchConversation(summary: ConversationSummary): Promise<Conversation> {
     const token = await accessToken();
-    const payload = await fetchAllPages(id, token);
-    const summary: ConversationSummary = { id, title: "", createdAt: "", updatedAt: "" };
-    return buildConversation(summary, payload, id);
+    const payload = await fetchAllPages(summary.id, token);
+    const conversation = buildConversation(summary, payload, summary.id);
+
+    const gizmoId = (payload as { gizmo_id?: unknown })?.gizmo_id;
+    if (typeof gizmoId === "string" && gizmoId.startsWith("g-p-")) {
+      conversation.project = await projectRef(gizmoId, token);
+    }
+    return conversation;
   },
 };
 

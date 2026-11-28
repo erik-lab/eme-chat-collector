@@ -140,7 +140,7 @@ export async function syncProvider(
   for (const [index, summary] of batch.entries()) {
     if (index > 0 && delayMs > 0) await sleep(delayMs);
     try {
-      const conversation = await adapter.fetchConversation(summary.id);
+      const conversation = await adapter.fetchConversation(summary);
       const result = await upsertConversation(settings, adapter.source, conversation);
       if (!result.ok) {
         report.errors.push(`${summary.id}: eMe returned ${result.status} ${result.detail ?? ""}`);

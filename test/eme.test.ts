@@ -152,3 +152,29 @@ describe("explain", () => {
     assert.ok(message.length < 400, `message was ${message.length} characters`);
   });
 });
+
+
+describe("the project in the payload", () => {
+  it("sends it when the conversation has one", async () => {
+    const calls = capture(new Response("{}", { status: 200 }));
+
+    await upsertConversation(SETTINGS, "claude", {
+      ...CONVERSATION,
+      project: { id: "p-1", name: "Research" },
+    });
+
+    const body = JSON.parse(String(calls[0]?.init.body));
+    assert.deepEqual(body.raw_json.project, { id: "p-1", name: "Research" });
+  });
+
+  it("omits the key entirely for a loose conversation", async () => {
+    // Absent rather than null: eMe reads payloads by key, and a missing key
+    // is easier to treat as "no project" than a present one holding nothing.
+    const calls = capture(new Response("{}", { status: 200 }));
+
+    await upsertConversation(SETTINGS, "claude", CONVERSATION);
+
+    const body = JSON.parse(String(calls[0]?.init.body));
+    assert.ok(!("project" in body.raw_json));
+  });
+});

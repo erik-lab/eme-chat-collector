@@ -38,7 +38,7 @@ function fakeAdapter(overrides: Partial<ProviderAdapter> = {}): ProviderAdapter 
     source: "fake",
     origin: "https://fake.test",
     listConversations: async () => LISTED,
-    fetchConversation: async (id: string): Promise<Conversation> => ({
+    fetchConversation: async ({ id }: ConversationSummary): Promise<Conversation> => ({
       id,
       title: id,
       transcript: `User: ${id}`,
@@ -176,7 +176,7 @@ describe("syncProvider", () => {
   it("skips a conversation still being generated without calling it a failure", async () => {
     stubFetch(ok);
     const adapter = fakeAdapter({
-      fetchConversation: async (id: string) => {
+      fetchConversation: async ({ id }: ConversationSummary) => {
         if (id === "c2") throw new ConversationNotSettled("fake", id);
         return {
           id,
@@ -206,7 +206,7 @@ describe("syncProvider", () => {
     stubFetch(ok);
     const counts: Record<string, number> = { c1: 4, c2: 50, c3: 12 };
     const adapter = fakeAdapter({
-      fetchConversation: async (id: string) => ({
+      fetchConversation: async ({ id }: ConversationSummary) => ({
         id,
         title: id,
         transcript: `User: ${id}`,
@@ -242,7 +242,7 @@ describe("syncProvider", () => {
     // with one error — accurate, and useless.
     stubFetch(ok);
     const adapter = fakeAdapter({
-      fetchConversation: async (id: string) => {
+      fetchConversation: async ({ id }: ConversationSummary) => {
         if (id === "c1") throw new ProviderShapeError("fake", "cannot represent this");
         return {
           id,
@@ -325,7 +325,7 @@ describe("syncProvider", () => {
     let call = 0;
     const adapter = fakeAdapter({
       listConversations: async () => many,
-      fetchConversation: async (id: string) => {
+      fetchConversation: async ({ id }: ConversationSummary) => {
         call += 1;
         if (call === 3) {
           return {
@@ -405,7 +405,7 @@ describe("empty conversations", () => {
     // read — which matters, because that list is where the real failures go.
     stubFetch(ok);
     const adapter = fakeAdapter({
-      fetchConversation: async (id: string) => {
+      fetchConversation: async ({ id }: ConversationSummary) => {
         if (id === "c2") throw new ConversationEmpty("fake", id);
         return {
           id,
@@ -452,7 +452,7 @@ describe("empty conversations", () => {
     let n = 0;
     const adapter = fakeAdapter({
       listConversations: async () => many,
-      fetchConversation: async (id: string) => {
+      fetchConversation: async ({ id }: ConversationSummary) => {
         n += 1;
         throw n % 2 === 0
           ? new ConversationEmpty("fake", id)

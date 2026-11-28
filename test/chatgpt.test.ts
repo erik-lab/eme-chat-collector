@@ -14,6 +14,8 @@ import { describe, it } from "node:test";
 import {
   buildConversation,
   chatgpt,
+  forgetProjectNames,
+  projectNameOf,
   conversationUrl,
   isoFromEpoch,
   parseConversationList,
@@ -367,6 +369,11 @@ describe("buildConversation", () => {
 // looped forever, re-fetching page one while believing it progressed. A 404
 // would have been kinder.
 
+/** The list row the sync hands to a fetch. */
+function summaryFor(id: string) {
+  return { id, title: "t", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
+}
+
 function page(
   ids: string[],
   { hasPrevious = false, cursor = "c" }: { hasPrevious?: boolean; cursor?: string } = {},
@@ -402,7 +409,7 @@ describe("fetchConversation paging", () => {
   it("fetches once when the conversation is whole", async () => {
     const urls = stubChatGpt([page(["a", "b"])]);
 
-    const conversation = await chatgpt.fetchConversation("c1");
+    const conversation = await chatgpt.fetchConversation(summaryFor("c1"));
 
     assert.equal(conversation.messageCount, 2);
     assert.equal(urls.length, 1, "no cursor, no second request");
@@ -418,7 +425,7 @@ describe("fetchConversation paging", () => {
       page(earlier),
     ]);
 
-    const conversation = await chatgpt.fetchConversation("c1");
+    const conversation = await chatgpt.fetchConversation(summaryFor("c1"));
 
     assert.equal(conversation.messageCount, 57);
     assert.match(urls[1] ?? "", /\?before=CUR$/, "the parameter is `before`");
@@ -430,7 +437,7 @@ describe("fetchConversation paging", () => {
       page(["e0", "e1"]),
     ]);
 
-    const conversation = await chatgpt.fetchConversation("c1");
+    const conversation = await chatgpt.fetchConversation(summaryFor("c1"));
 
     assert.ok(
       conversation.transcript.indexOf("turn e0") < conversation.transcript.indexOf("turn n0"),
@@ -446,7 +453,7 @@ describe("fetchConversation paging", () => {
       page(["c"]),
     ]);
 
-    const conversation = await chatgpt.fetchConversation("x");
+    const conversation = await chatgpt.fetchConversation(summaryFor("x"));
 
     assert.equal(conversation.messageCount, 3);
   });
@@ -460,7 +467,7 @@ describe("fetchConversation paging", () => {
       page(["a", "b"], { hasPrevious: true }),
     ]);
 
-    await assert.rejects(() => chatgpt.fetchConversation("x"), {
+    await assert.rejects(() => chatgpt.fetchConversation(summaryFor("x")), {
       name: "ProviderShapeError",
       message: /not advancing/,
     });
@@ -478,7 +485,7 @@ describe("fetchConversation paging", () => {
       return new Response(JSON.stringify(page([`m${n}`], { hasPrevious: true })), { status: 200 });
     }) as typeof fetch;
 
-    await assert.rejects(() => chatgpt.fetchConversation("x"), { message: /still paging/ });
+    await assert.rejects(() => chatgpt.fetchConversation(summaryFor("x")), { message: /still paging/ });
   });
 
   it("refuses when more is promised but no cursor is given", async () => {
@@ -489,7 +496,7 @@ describe("fetchConversation paging", () => {
       },
     ]);
 
-    await assert.rejects(() => chatgpt.fetchConversation("x"), { message: /no cursor/ });
+    await assert.rejects(() => chatgpt.fetchConversation(summaryFor("x")), { message: /no cursor/ });
   });
 
   it("does not mistake an all-tool page for a stalled one", async () => {
@@ -503,7 +510,7 @@ describe("fetchConversation paging", () => {
     };
     stubChatGpt([page(["n0"], { hasPrevious: true }), toolOnly, page(["e0"])]);
 
-    const conversation = await chatgpt.fetchConversation("x");
+    const conversation = await chatgpt.fetchConversation(summaryFor("x"));
 
     assert.equal(conversation.messageCount, 2, "the tool page advanced without being counted");
   });
@@ -596,5 +603,110 @@ describe("listConversations", () => {
 
     assert.ok(urls.length >= 3, `kept going: ${urls.length} request(s)`);
     assert.ok(urls[1]!.includes("offset=100"), "the second page of the default listing");
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+//
+// A ChatGPT conversation carries `gizmo_id` and nothing readable. Names
+// live behind an endpoint with an internal codename in its path, so the
+// lookup is taken on the condition that losing it costs a label and not a
+// conversation.
+
+describe("projectNameOf", () => {
+  it("reads a name out of the display block", () => {
+    const found = projectNameOf({ gizmo: { id: "g-p-abc", display: { name: "Research" } } });
+
+    assert.deepEqual(found, { id: "g-p-abc", name: "Research" });
+  });
+
+  it("accepts the entry unwrapped", () => {
+    assert.deepEqual(projectNameOf({ id: "g-p-abc", name: "Research" }), {
+      id: "g-p-abc",
+      name: "Research",
+    });
+  });
+
+  it("keeps the id when no spelling of the name is found", () => {
+    // Several are tried because the field was never confirmed. Guessing is
+    // acceptable here and nowhere else in this adapter: the cost of being
+    // wrong is a missing label, not a missing conversation.
+    assert.deepEqual(projectNameOf({ gizmo: { id: "g-p-abc", display: {} } }), {
+      id: "g-p-abc",
+      name: null,
+    });
+  });
+
+  it("ignores an entry that is not a project", () => {
+    // `g-` without `g-p-` is a custom GPT, which is a different thing.
+    assert.equal(projectNameOf({ gizmo: { id: "g-somegpt", name: "A GPT" } }), null);
+    assert.equal(projectNameOf({}), null);
+  });
+});
+
+describe("fetchConversation and projects", () => {
+  it("labels a conversation with its project", async () => {
+    forgetProjectNames();
+    globalThis.fetch = (async (url: string | URL) => {
+      const href = String(url);
+      if (href.includes("/api/auth/session")) {
+        return new Response(JSON.stringify({ accessToken: "tok" }), { status: 200 });
+      }
+      if (href.includes("snorlax/sidebar")) {
+        return new Response(
+          JSON.stringify({ items: [{ gizmo: { id: "g-p-abc", display: { name: "Research" } } }] }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ...page(["a", "b"]), gizmo_id: "g-p-abc" }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    const conversation = await chatgpt.fetchConversation(summaryFor("c1"));
+
+    assert.deepEqual(conversation.project, { id: "g-p-abc", name: "Research" });
+  });
+
+  it("still collects when the project lookup fails", async () => {
+    // The whole basis for depending on an undocumented endpoint: if it
+    // disappears, a conversation loses a label rather than failing. Gemini
+    // was declined because losing its endpoint loses everything.
+    forgetProjectNames();
+    globalThis.fetch = (async (url: string | URL) => {
+      const href = String(url);
+      if (href.includes("/api/auth/session")) {
+        return new Response(JSON.stringify({ accessToken: "tok" }), { status: 200 });
+      }
+      if (href.includes("snorlax/sidebar")) return new Response("gone", { status: 404 });
+      return new Response(JSON.stringify({ ...page(["a", "b"]), gizmo_id: "g-p-abc" }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    const conversation = await chatgpt.fetchConversation(summaryFor("c1"));
+
+    assert.equal(conversation.messageCount, 2, "the conversation still collected");
+    assert.deepEqual(conversation.project, { id: "g-p-abc", name: null });
+  });
+
+  it("leaves a loose conversation unlabelled, and asks for no names", async () => {
+    forgetProjectNames();
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: string | URL) => {
+      urls.push(String(url));
+      if (String(url).includes("/api/auth/session")) {
+        return new Response(JSON.stringify({ accessToken: "tok" }), { status: 200 });
+      }
+      return new Response(JSON.stringify(page(["a"])), { status: 200 });
+    }) as typeof fetch;
+
+    const conversation = await chatgpt.fetchConversation(summaryFor("c1"));
+
+    assert.equal(conversation.project, undefined);
+    assert.ok(!urls.some((u) => u.includes("snorlax")), "no project request for a loose chat");
   });
 });

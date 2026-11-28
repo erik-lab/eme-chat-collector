@@ -220,14 +220,14 @@ export const grok: ProviderAdapter = {
     return parseConversationList(await getJson(LIST_PATH));
   },
 
-  async fetchConversation(id: string): Promise<Conversation> {
-    const payload = await getJson(MESSAGES_PATH(id));
-    const summaries = await this.listConversations();
-    const summary = summaries.find((s) => s.id === id);
-    return buildConversation(
-      summary ?? { id, title: "Untitled", createdAt: "", updatedAt: "" },
-      payload,
-    );
+  async fetchConversation(summary: ConversationSummary): Promise<Conversation> {
+    // The summary comes in rather than being looked up. This used to re-page
+    // the whole conversation list on EVERY fetch, to recover a row the
+    // caller already had — doubling the request count of a sync against a
+    // provider we are deliberately being gentle with.
+    //
+    // Grok has no projects, so nothing sets `project` here.
+    return buildConversation(summary, await getJson(MESSAGES_PATH(summary.id)));
   },
 };
 

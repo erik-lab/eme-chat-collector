@@ -33,6 +33,10 @@ export async function upsertConversation(
       message_count: conversation.messageCount,
       model: conversation.model,
       url: conversation.url,
+      // Omitted entirely for a conversation in no project, rather than sent
+      // as null: eMe reads payloads by key, and an absent key is easier to
+      // treat as "no project" than a present one holding nothing.
+      ...(conversation.project ? { project: conversation.project } : {}),
     },
   };
 

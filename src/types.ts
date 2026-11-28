@@ -24,6 +24,19 @@ export interface Message {
   createdAt: string;
 }
 
+/**
+ * The project or folder a conversation belongs to.
+ *
+ * `name` is a snapshot taken when the conversation was collected, because
+ * that is all a provider gives at the time. A rename is picked up when the
+ * conversation next changes; the id is what stays stable, which is why both
+ * are kept rather than the readable one alone.
+ */
+export interface ProjectRef {
+  id: string;
+  name: string | null;
+}
+
 /** A conversation as it appears in a provider's list endpoint. */
 export interface ConversationSummary {
   id: string;
@@ -31,6 +44,12 @@ export interface ConversationSummary {
   /** ISO 8601. The change watermark — a sync compares against this. */
   updatedAt: string;
   createdAt: string;
+  /**
+   * Set when the list says so. Claude puts `project: {name, uuid}` on the
+   * list row and NOT on the conversation itself, which is why the summary
+   * travels with the fetch.
+   */
+  project?: ProjectRef;
 }
 
 /** What gets sent to eMe. Mirrors the payload in the design doc. */
@@ -43,6 +62,8 @@ export interface Conversation {
   messageCount: number;
   model: string | null;
   url: string;
+  /** Absent for a conversation that belongs to no project. */
+  project?: ProjectRef;
 }
 
 /**
@@ -75,8 +96,17 @@ export interface ProviderAdapter {
    */
   listConversations(since?: string): Promise<ConversationSummary[]>;
 
-  /** The full thread for one conversation, already flattened to the active branch. */
-  fetchConversation(id: string): Promise<Conversation>;
+  /**
+   * The full thread for one conversation, already flattened to the active
+   * branch.
+   *
+   * Takes the SUMMARY rather than an id, because the list row carries things
+   * the conversation endpoint does not — Claude's project is on the row and
+   * nowhere else. Passing an id meant Grok re-fetched the entire
+   * conversation list inside every single fetch just to recover the row it
+   * had already been handed.
+   */
+  fetchConversation(summary: ConversationSummary): Promise<Conversation>;
 }
 
 /**

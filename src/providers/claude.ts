@@ -36,7 +36,13 @@
  */
 
 import { ConversationEmpty, ProviderRequestError, ProviderShapeError } from "../types.js";
-import type { Conversation, ConversationSummary, Message, ProviderAdapter } from "../types.js";
+import type {
+  Conversation,
+  ConversationSummary,
+  Message,
+  ProjectRef,
+  ProviderAdapter,
+} from "../types.js";
 import { activePath, renderTranscript } from "../thread.js";
 import { PAGE_DELAY_MS, pace } from "../pace.js";
 
@@ -126,15 +132,30 @@ export function parseConversationList(payload: unknown): ConversationSummary[] {
     const created = typeof row?.created_at === "string" ? row.created_at : null;
     const updated = typeof row?.updated_at === "string" ? row.updated_at : null;
     if (id === null || created === null) continue;
+    const project = parseProject(row?.project);
     summaries.push({
       id,
       // `name` rather than `title`, and empty for an unnamed chat.
       title: typeof row?.name === "string" && row.name ? row.name : "Untitled",
       createdAt: created,
       updatedAt: updated ?? created,
+      ...(project ? { project } : {}),
     });
   }
   return summaries;
+}
+
+/**
+ * The project a list row belongs to, or null.
+ *
+ * Claude gives the name here for free, which ChatGPT does not — its
+ * conversation carries only a project id, and the name lives behind an
+ * endpoint with an internal codename in its path.
+ */
+export function parseProject(value: unknown): ProjectRef | null {
+  const row = value as { uuid?: unknown; name?: unknown } | null;
+  if (!row || typeof row.uuid !== "string" || row.uuid === "") return null;
+  return { id: row.uuid, name: typeof row.name === "string" && row.name ? row.name : null };
 }
 
 /** The visible text of one message, from its typed blocks. */
@@ -234,6 +255,7 @@ export function buildConversation(summary: ConversationSummary, payload: unknown
     messageCount: path.length,
     model: typeof detail?.model === "string" && detail.model ? detail.model : null,
     url: conversationUrl(summary.id),
+    ...(summary.project ? { project: summary.project } : {}),
   };
 }
 
@@ -262,12 +284,13 @@ export const claude: ProviderAdapter = {
     return all;
   },
 
-  async fetchConversation(id: string): Promise<Conversation> {
+  async fetchConversation(summary: ConversationSummary): Promise<Conversation> {
     const org = pickChatOrg(await getJson("/api/organizations"));
     const payload = await getJson(
-      `/api/organizations/${org}/chat_conversations/${id}?${DETAIL_QUERY}`,
+      `/api/organizations/${org}/chat_conversations/${summary.id}?${DETAIL_QUERY}`,
     );
-    const summary: ConversationSummary = { id, title: "Untitled", createdAt: "", updatedAt: "" };
+    // The project rides in on the summary. It is on the LIST row and not on
+    // the conversation, so fetching by id alone could never have seen it.
     return buildConversation(summary, payload);
   },
 };
