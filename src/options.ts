@@ -7,6 +7,7 @@
  * thing anyone ever types.
  */
 
+import { ConnectError, buildConnectUrl, grantApiAccess, parseConnectResult } from "./connect.js";
 import { loadSettings, saveSettings, loadWatermarks } from "./settings.js";
 import { PROVIDERS } from "./providers/index.js";
 
@@ -37,10 +38,14 @@ async function render(): Promise<void> {
   }
 }
 
-$("save").addEventListener("click", async () => {
-  const enabled = [...document.querySelectorAll<HTMLInputElement>("#providers input:checked")].map(
+function checkedProviders(): string[] {
+  return [...document.querySelectorAll<HTMLInputElement>("#providers input:checked")].map(
     (box) => box.value,
   );
+}
+
+$("save").addEventListener("click", async () => {
+  const enabled = checkedProviders();
   const baseUrl = $<HTMLInputElement>("base-url").value.trim();
 
   // The eMe host cannot be in the manifest — it is the user's own server, and
@@ -70,6 +75,47 @@ async function requestHostAccess(baseUrl: string): Promise<boolean> {
   if (await chrome.permissions.contains({ origins: [origin] })) return true;
   return chrome.permissions.request({ origins: [origin] });
 }
+
+/**
+ * Connect without the user handling a key.
+ *
+ * They give the address they browse to — which they know — and eMe hands
+ * back both the key and its own API address, which is the field people get
+ * wrong. So the flow removes two chances to make a mistake, not one.
+ */
+$("connect").addEventListener("click", async () => {
+  const clientUrl = $<HTMLInputElement>("client-url").value.trim();
+  $("status").textContent = "Opening eMe…";
+
+  try {
+    const redirectUri = chrome.identity.getRedirectURL("connect");
+    const redirected = await chrome.identity.launchWebAuthFlow({
+      url: buildConnectUrl(clientUrl, redirectUri, chrome.runtime.id),
+      interactive: true,
+    });
+    if (!redirected) throw new ConnectError("eMe closed without answering.");
+
+    const { apiUrl, key } = parseConnectResult(redirected, clientUrl);
+
+    // Asked for before anything is stored. Declining leaves a saved key
+    // that can never be used, which looks like a broken connection.
+    if (!(await grantApiAccess(apiUrl))) {
+      $("status").textContent =
+        `Not connected: the extension needs permission to reach ${apiUrl}.`;
+      return;
+    }
+
+    const enabled = checkedProviders();
+    await saveSettings({ baseUrl: apiUrl, apiKey: key, enabled });
+    $<HTMLInputElement>("base-url").value = apiUrl;
+    $<HTMLInputElement>("api-key").value = key;
+    $("status").textContent = `Connected to ${apiUrl}. Nothing was copied or typed.`;
+    await render();
+  } catch (error) {
+    $("status").textContent =
+      error instanceof ConnectError ? error.message : `Could not connect: ${String(error)}`;
+  }
+});
 
 $("forget").addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ kind: "forget" });

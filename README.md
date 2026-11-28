@@ -197,7 +197,38 @@ worker does the fetching itself. Every sync report carries the `buildId` it
 came from, so a stale build is visible in the output rather than something to
 wonder about.
 
-Click the toolbar icon to open settings. Enter your eMe **API** URL and a key,
+Click the toolbar icon to open settings, then **Connect**: enter the address
+you open eMe at — the one you already know — and approve. eMe hands back both
+its API address and a key scoped to conversations. You never see or copy a
+key, and you never have to work out the API URL, which is usually not the
+address you browse to.
+
+Entering the two by hand still works, under "Or enter the details yourself".
+
+### What Connect requires of your eMe
+
+The consent page is served by **your eMe client**, not by its API: eMe
+authenticates with a session token the client holds, not a cookie the API can
+read, so only the client knows who you are. It must:
+
+- live at `<your eMe>/connect-extension`
+- accept `redirect_uri` and `extension_id` as query parameters
+- **validate `redirect_uri` against `https://<id>.chromiumapp.org/`** before
+  redirecting anywhere. Accepting an arbitrary one is an open redirect that
+  hands a freshly minted key to whoever crafted the link — this is the one
+  line in the whole flow that must not be got wrong
+- mint a key with `POST /api-keys`, scopes `["ingest:conversation"]`, labelled
+  for the browser, and revoke the one it issued to the same `extension_id`
+  before
+- redirect to `redirect_uri#key=…&api_url=…`, in the **fragment**, so the key
+  is never sent to a server on the way past
+
+The extension refuses an `api_url` whose origin differs from the address you
+typed. You vouched for one server; that check is what holds the answer to it.
+
+### Entering the details by hand
+
+Enter your eMe **API** URL and a key,
 tick the providers you want, and **Save**. Nothing is collected until you do:
 an extension that started shipping conversations the moment it was installed
 would be the thing this project exists to object to. **Sync now** runs

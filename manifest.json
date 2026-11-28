@@ -5,7 +5,8 @@
   "description": "Copies your own AI chat conversations into your own eMe instance.",
   "permissions": [
     "storage",
-    "alarms"
+    "alarms",
+    "identity"
   ],
   "host_permissions": [
     "https://grok.com/*",
