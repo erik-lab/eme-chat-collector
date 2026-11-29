@@ -152,10 +152,38 @@ export class ConversationEmpty extends Error {
  * telling us to stop, and walking the rest of the list would be hammering it.
  */
 export class ProviderRequestError extends Error {
-  constructor(provider: string, detail: string) {
+  /** The HTTP status, so a 429 can be told from a 500. */
+  readonly status: number;
+  /**
+   * How long the provider asked us to wait, from `Retry-After`.
+   *
+   * Undefined when it did not say. A provider that names a number has told
+   * us exactly what it wants; ignoring that and guessing is how a client
+   * earns a harder limit than the one it just hit.
+   */
+  readonly retryAfterMs: number | undefined;
+
+  constructor(provider: string, detail: string, status = 0, retryAfterMs?: number) {
     super(`${provider}: ${detail}`);
     this.name = "ProviderRequestError";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+/**
+ * `Retry-After` as milliseconds, or undefined.
+ *
+ * The header is either a number of seconds or an HTTP date, and both are
+ * seen in the wild.
+ */
+export function retryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const at = Date.parse(header);
+  if (Number.isNaN(at)) return undefined;
+  return Math.max(at - Date.now(), 0);
 }
 
 /** Thrown when a provider answers in a shape we do not recognise. */

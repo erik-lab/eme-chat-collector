@@ -20,7 +20,7 @@
  *     thoughts, reasoning_recap, model_editable_context.
  */
 
-import { ConversationEmpty, ProviderRequestError, ProviderShapeError } from "../types.js";
+import { ConversationEmpty, ProviderRequestError, ProviderShapeError, retryAfterMs } from "../types.js";
 import type {
   Conversation,
   ConversationSummary,
@@ -520,7 +520,12 @@ async function getJson(path: string, token: string): Promise<unknown> {
     headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
   });
   if (!response.ok) {
-    throw new ProviderRequestError("chatgpt", `GET ${path} returned ${response.status}`);
+    throw new ProviderRequestError(
+      "chatgpt",
+      `GET ${path} returned ${response.status}`,
+      response.status,
+      retryAfterMs(response.headers.get("Retry-After")),
+    );
   }
   return response.json();
 }

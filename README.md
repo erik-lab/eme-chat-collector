@@ -344,19 +344,26 @@ account locked at minute fifteen.
 
 So:
 
-- **Three seconds between conversations**, jittered ±25%. A request exactly
-  every 3,000ms is a signature nothing human produces.
+- **Five seconds between conversations**, jittered ±25%. A request exactly
+  every 5,000ms is a signature nothing human produces. Raised from three
+  after ChatGPT returned a 429 during a re-send.
 - **Paged lists are paced too.** Rate limiters notice bursts, not averages,
   and sixteen list pages fetched back to back look nothing like a person even
   when the hourly total is modest.
-- **25 conversations per run**, then a minute's pause. A first sync of 761
-  conversations takes a couple of hours in the background. Nobody is waiting
-  on it.
+- **25 conversations per run**, then a minute's pause. A first sync of ~760
+  conversations takes several hours in the background. Nobody is waiting on
+  it.
 - **Runs cannot overlap.** A storage lock stops a second alarm starting while
   the first is still fetching, which would double the rate and race two
   writers on one watermark.
 - **A bad status stops the run**, rather than walking the rest of the list.
-  A 429 is the provider saying stop.
+- **A 429 puts that provider in a cooldown**, honouring `Retry-After` where
+  it is sent and otherwise waiting an hour. A rate limit is not an error to
+  retry on the next tick: it is the provider saying stop, and the next thing
+  after being told is being made to. The cooldown is stored, not held in
+  memory, because an MV3 worker is killed constantly and a forgotten
+  cooldown is no cooldown. A sync during one reports how long is left,
+  rather than quietly doing nothing.
 
 ## Terms, and being honest about them
 

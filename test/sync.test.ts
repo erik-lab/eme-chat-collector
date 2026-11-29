@@ -520,3 +520,66 @@ describe("empty conversations", () => {
     assert.match(report.errors.at(-1) ?? "", /systematic/);
   });
 });
+
+describe("being rate-limited", () => {
+  it("records how long to leave the provider alone", async () => {
+    // A 429 is not an error to retry on the next tick. It is the provider
+    // saying stop, and the next thing after being told is being made to —
+    // another collector's user had their ChatGPT account blocked this way.
+    stubFetch(ok);
+    const adapter = fakeAdapter({
+      fetchConversation: async () => {
+        throw new ProviderRequestError("fake", "returned 429", 429);
+      },
+    });
+
+    const report = await syncProvider(adapter, SETTINGS, { sleep: noSleep });
+
+    assert.equal(report.cooldownMs, 60 * 60 * 1000);
+  });
+
+  it("waits exactly as long as the provider asked", async () => {
+    // Guessing shorter than a provider's own number is how a client earns
+    // a harder limit than the one it just hit.
+    stubFetch(ok);
+    const adapter = fakeAdapter({
+      fetchConversation: async () => {
+        throw new ProviderRequestError("fake", "returned 429", 429, 90_000);
+      },
+    });
+
+    const report = await syncProvider(adapter, SETTINGS, { sleep: noSleep });
+
+    assert.equal(report.cooldownMs, 90_000);
+  });
+
+  it("does not put a provider in cooldown for an ordinary failure", async () => {
+    // A 503 is the server being briefly unwell, not a rate limit. Sitting
+    // out an hour for one would stall a backfill over a blip.
+    stubFetch(ok);
+    const adapter = fakeAdapter({
+      fetchConversation: async () => {
+        throw new ProviderRequestError("fake", "returned 503", 503);
+      },
+    });
+
+    const report = await syncProvider(adapter, SETTINGS, { sleep: noSleep });
+
+    assert.equal(report.cooldownMs, undefined);
+  });
+
+  it("stops the run rather than carrying on through a rate limit", async () => {
+    stubFetch(ok);
+    let attempts = 0;
+    const adapter = fakeAdapter({
+      fetchConversation: async () => {
+        attempts += 1;
+        throw new ProviderRequestError("fake", "returned 429", 429);
+      },
+    });
+
+    await syncProvider(adapter, SETTINGS, { sleep: noSleep });
+
+    assert.equal(attempts, 1, "it asked once more and then stopped");
+  });
+});

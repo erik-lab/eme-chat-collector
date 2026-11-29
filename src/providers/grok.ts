@@ -21,6 +21,7 @@ import {
   ConversationNotSettled,
   ProviderRequestError,
   ProviderShapeError,
+  retryAfterMs,
 } from "../types.js";
 import type { Conversation, ConversationSummary, Message, ProviderAdapter } from "../types.js";
 import { activePath, renderTranscript } from "../thread.js";

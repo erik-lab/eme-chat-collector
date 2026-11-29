@@ -12,7 +12,15 @@
  */
 
 import { BUILD_ID } from "./build-info.js";
-import { clearWatermarks, loadSettings, loadWatermarks, setWatermark } from "./settings.js";
+import {
+  clearWatermarks,
+  clearCooldown,
+  loadCooldowns,
+  loadSettings,
+  loadWatermarks,
+  setCooldown,
+  setWatermark,
+} from "./settings.js";
 import { PROVIDERS, providerBySource } from "./providers/index.js";
 import { pace } from "./pace.js";
 import { shouldContinueSoon } from "./schedule.js";
@@ -188,6 +196,19 @@ async function runOne(source: string): Promise<SyncReport> {
   const adapter = providerBySource(source);
   if (adapter === undefined) return empty([`no adapter for "${source}"`]);
 
+  // A provider that told us to stop is left alone until it said we could
+  // come back. Reported rather than skipped silently: nothing happening is
+  // indistinguishable from something broken.
+  const cooldowns = await loadCooldowns();
+  const until = cooldowns[source];
+  if (until !== undefined && Date.now() < until) {
+    const minutes = Math.ceil((until - Date.now()) / 60_000);
+    return empty([
+      `${source} rate-limited us; leaving it alone for another ${minutes} minute(s)`,
+    ]);
+  }
+  if (until !== undefined) await clearCooldown(source);
+
   const watermarks = await loadWatermarks();
   const report = await syncProvider(adapter, settings, {
     since: watermarks[source],
@@ -203,6 +224,9 @@ async function runOne(source: string): Promise<SyncReport> {
 
   if (report.watermark !== undefined && report.watermark !== watermarks[source]) {
     await setWatermark(source, report.watermark);
+  }
+  if (report.cooldownMs !== undefined) {
+    await setCooldown(source, Date.now() + report.cooldownMs);
   }
   return report;
 }

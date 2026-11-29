@@ -35,7 +35,7 @@
  *     and `thinking`.
  */
 
-import { ConversationEmpty, ProviderRequestError, ProviderShapeError } from "../types.js";
+import { ConversationEmpty, ProviderRequestError, ProviderShapeError, retryAfterMs } from "../types.js";
 import type {
   Conversation,
   ConversationSummary,
@@ -303,7 +303,12 @@ async function getJson(path: string): Promise<unknown> {
     headers: { Accept: "application/json" },
   });
   if (!response.ok) {
-    throw new ProviderRequestError("claude", `GET ${path} returned ${response.status}`);
+    throw new ProviderRequestError(
+      "claude",
+      `GET ${path} returned ${response.status}`,
+      response.status,
+      retryAfterMs(response.headers.get("Retry-After")),
+    );
   }
   return response.json();
 }

@@ -71,3 +71,33 @@ export async function setWatermark(source: string, value: string): Promise<void>
   current[source] = value;
   await chrome.storage.local.set({ [WATERMARK_KEY]: current });
 }
+
+
+/**
+ * When a provider may be asked again, after it rate-limited us.
+ *
+ * Kept in storage rather than memory because an MV3 worker is killed
+ * constantly: a cooldown that lives in a variable is forgotten within
+ * minutes, which turns "wait an hour" into "wait until the next restart",
+ * which is no wait at all.
+ */
+const COOLDOWN_KEY = "cooldowns";
+
+export async function loadCooldowns(): Promise<Record<string, number>> {
+  const stored = await chrome.storage.local.get(COOLDOWN_KEY);
+  return (stored[COOLDOWN_KEY] as Record<string, number> | undefined) ?? {};
+}
+
+export async function setCooldown(source: string, until: number): Promise<void> {
+  const current = await loadCooldowns();
+  // Only ever extend. Two runs reporting different waits should settle on
+  // the longer one, not on whichever finished last.
+  current[source] = Math.max(current[source] ?? 0, until);
+  await chrome.storage.local.set({ [COOLDOWN_KEY]: current });
+}
+
+export async function clearCooldown(source: string): Promise<void> {
+  const current = await loadCooldowns();
+  delete current[source];
+  await chrome.storage.local.set({ [COOLDOWN_KEY]: current });
+}

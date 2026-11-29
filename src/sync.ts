@@ -15,7 +15,12 @@ import type { ConversationSummary, ProviderAdapter } from "./types.js";
 import type { Settings } from "./settings.js";
 import { upsertConversation } from "./eme.js";
 import { pace } from "./pace.js";
-import { ConversationEmpty, ConversationNotSettled, ProviderShapeError } from "./types.js";
+import {
+  ConversationEmpty,
+  ConversationNotSettled,
+  ProviderRequestError,
+  ProviderShapeError,
+} from "./types.js";
 
 export interface SyncOptions {
   /** Only conversations changed after this are fetched. */
@@ -74,6 +79,14 @@ export interface SyncReport {
   /** The newest `updatedAt` actually sent. The caller stores it. */
   watermark: string | undefined;
   /**
+   * Set when the provider rate-limited us: how long to leave it alone.
+   *
+   * A 429 is not an error to retry on the next tick. It is the provider
+   * saying stop, and the next thing after being told is being made to — a
+   * suspended account, which costs far more than a slow backfill.
+   */
+  cooldownMs?: number;
+  /**
    * True when work remains: the caller should come back rather than treat
    * the sync as complete.
    *
@@ -96,13 +109,24 @@ const DEFAULT_MAX = 25;
  * account the data lives in is not, and no amount of finishing quickly is
  * worth risking it.
  *
- * At this rate a 761-conversation backfill takes a couple of hours in the
- * background rather than half an hour. Nobody is waiting on it.
+ * Raised again to 5s after ChatGPT returned a 429 during a re-send. Being
+ * told to slow down is the warning before being made to, and the thing
+ * being risked is the account the data lives in.
+ *
+ * At this rate a 764-conversation backfill is several hours in the
+ * background. Nobody is waiting on it.
  */
-const DEFAULT_DELAY_MS = 3_000;
+const DEFAULT_DELAY_MS = 5_000;
 
 /** Enough to see the pattern; not one per conversation in the account. */
 const MAX_REPORTED_ERRORS = 10;
+
+/**
+ * How long to leave a provider alone after it rate-limits us, when it does
+ * not say. An hour: long enough to be unambiguous, short enough that a
+ * backfill resumes the same day.
+ */
+const DEFAULT_COOLDOWN_MS = 60 * 60 * 1000;
 
 /** In a row. Beyond this it is the payload shape, not one odd record. */
 const MAX_CONSECUTIVE_FAILURES = 5;
@@ -213,6 +237,12 @@ export async function syncProvider(
       // A bad status or a refused connection: the provider is telling us to
       // stop, and walking the rest of the list would be hammering it.
       report.errors.push(`${summary.id}: ${describe(error)}`);
+      if (error instanceof ProviderRequestError && error.status === 429) {
+        // Honour what it asked for, and otherwise wait an hour. Guessing
+        // shorter than a provider's own number is how a client earns a
+        // harder limit than the one it just hit.
+        report.cooldownMs = error.retryAfterMs ?? DEFAULT_COOLDOWN_MS;
+      }
       break;
     }
   }
