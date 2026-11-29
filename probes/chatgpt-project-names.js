@@ -29,7 +29,10 @@
     Authorization: `Bearer ${session.accessToken}`,
   };
 
-  const url = "/backend-api/gizmos/snorlax/sidebar?conversations_per_gizmo=0&limit=100";
+  // The parameters the web app itself sends. limit=100 with no owned_only
+  // returns 422, which is how the adapter's lookup had been failing.
+  const url =
+    "/backend-api/gizmos/snorlax/sidebar?conversations_per_gizmo=0&limit=50&owned_only=false";
   const r = await fetch(url, { credentials: "include", headers: auth });
   log("sidebar status:", r.status, "(same URL and auth the adapter uses)");
   if (!r.ok) {

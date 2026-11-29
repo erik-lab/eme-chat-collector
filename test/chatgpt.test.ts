@@ -710,3 +710,84 @@ describe("fetchConversation and projects", () => {
     assert.ok(!urls.some((u) => u.includes("snorlax")), "no project request for a loose chat");
   });
 });
+
+
+describe("looking up project names", () => {
+  it("sends the parameters the web app sends", async () => {
+    // limit=100 with no owned_only returns 422, so the lookup had never
+    // once succeeded and every ChatGPT project came back labelled with its
+    // id. These are from a capture of the real request, not chosen.
+    forgetProjectNames();
+    const urls: string[] = [];
+    globalThis.fetch = (async (url: string | URL) => {
+      const href = String(url);
+      if (href.includes("/api/auth/session")) {
+        return new Response(JSON.stringify({ accessToken: "tok" }), { status: 200 });
+      }
+      urls.push(href);
+      if (href.includes("snorlax/sidebar")) {
+        return new Response(JSON.stringify({ items: [], cursor: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ...page(["a"]), gizmo_id: "g-p-abc" }), { status: 200 });
+    }) as typeof fetch;
+
+    await chatgpt.fetchConversation(summaryFor("c1"));
+
+    const sidebar = urls.find((u) => u.includes("snorlax")) ?? "";
+    assert.match(sidebar, /conversations_per_gizmo=0/);
+    assert.match(sidebar, /limit=50/);
+    assert.match(sidebar, /owned_only=false/);
+  });
+
+  it("follows the cursor to the end", async () => {
+    // The sidebar returns a handful at a time. Reading only the first page
+    // names some projects and not others, which looks like a field problem
+    // and is not.
+    forgetProjectNames();
+    let sidebarCalls = 0;
+    globalThis.fetch = (async (url: string | URL) => {
+      const href = String(url);
+      if (href.includes("/api/auth/session")) {
+        return new Response(JSON.stringify({ accessToken: "tok" }), { status: 200 });
+      }
+      if (href.includes("snorlax/sidebar")) {
+        sidebarCalls += 1;
+        const last = sidebarCalls >= 3;
+        return new Response(
+          JSON.stringify({
+            items: [{ gizmo: { id: `g-p-page${sidebarCalls}`, display: { name: `P${sidebarCalls}` } } }],
+            cursor: last ? null : `cur${sidebarCalls}`,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ...page(["a"]), gizmo_id: "g-p-page3" }), {
+        status: 200,
+      });
+    }) as typeof fetch;
+
+    const conversation = await chatgpt.fetchConversation(summaryFor("c1"));
+
+    assert.equal(sidebarCalls, 3, "it kept going while a cursor came back");
+    assert.deepEqual(conversation.project, { id: "g-p-page3", name: "P3" });
+  });
+
+  it("stops paging rather than following a cursor without end", async () => {
+    forgetProjectNames();
+    globalThis.fetch = (async (url: string | URL) => {
+      const href = String(url);
+      if (href.includes("/api/auth/session")) {
+        return new Response(JSON.stringify({ accessToken: "tok" }), { status: 200 });
+      }
+      if (href.includes("snorlax/sidebar")) {
+        return new Response(JSON.stringify({ items: [], cursor: "always" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ...page(["a"]), gizmo_id: "g-p-abc" }), { status: 200 });
+    }) as typeof fetch;
+
+    const conversation = await chatgpt.fetchConversation(summaryFor("c1"));
+
+    // Capped, and the conversation still collected with its id.
+    assert.deepEqual(conversation.project, { id: "g-p-abc", name: null });
+  });
+});

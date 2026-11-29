@@ -132,25 +132,64 @@ export function projectNameOf(entry: unknown): { id: string; name: string | null
   return { id, name: null };
 }
 
-async function projectRef(gizmoId: string, token: string): Promise<ProjectRef> {
-  let cached = projectNames;
-  if (cached === null || Date.now() - cached.at >= PROJECT_NAME_TTL_MS) {
-    const byId = new Map<string, string>();
-    try {
-      const body = await getJson(
-        "/backend-api/gizmos/snorlax/sidebar?conversations_per_gizmo=0&limit=100",
+/** How many sidebar pages to walk. 50 projects a page is already generous. */
+const MAX_PROJECT_PAGES = 20;
+
+/**
+ * Every project's name, by id.
+ *
+ * The parameters are the ones the web app itself sends, taken from a real
+ * capture rather than chosen: `conversations_per_gizmo=0&limit=50&owned_only=false`.
+ * The first version used `limit=100` and omitted `owned_only`, and the
+ * endpoint answered **422** — so the lookup had never once succeeded, and
+ * every ChatGPT project came back labelled with its id.
+ *
+ * Nothing reported that, which is the point worth keeping: the failure path
+ * was written to degrade quietly, and it did exactly that for a request
+ * that was malformed rather than unavailable. Degrading quietly is right
+ * for an endpoint that disappears; it also hides one you got wrong.
+ *
+ * Paged, because the sidebar returns a cursor and a handful of projects at
+ * a time. Reading only the first page would name some projects and not
+ * others, which looks like a field problem and is not.
+ */
+async function loadProjectNames(token: string): Promise<Map<string, string>> {
+  const byId = new Map<string, string>();
+  let cursor: string | null = null;
+
+  try {
+    for (let page = 0; page < MAX_PROJECT_PAGES; page += 1) {
+      if (page > 0) await pace(PAGE_DELAY_MS);
+      const query = new URLSearchParams({
+        conversations_per_gizmo: "0",
+        limit: "50",
+        owned_only: "false",
+      });
+      if (cursor) query.set("cursor", cursor);
+
+      const body = (await getJson(
+        `/backend-api/gizmos/snorlax/sidebar?${query.toString()}`,
         token,
-      );
-      for (const entry of (body as { items?: unknown[] })?.items ?? []) {
+      )) as { items?: unknown[]; cursor?: unknown };
+
+      for (const entry of body?.items ?? []) {
         const found = projectNameOf(entry);
         if (found?.name) byId.set(found.id, found.name);
       }
-    } catch {
-      // The undocumented endpoint is gone or changed. Carry on with ids: a
-      // conversation without a project LABEL is worth far more than a
-      // conversation that failed to collect.
+      cursor = typeof body?.cursor === "string" && body.cursor ? body.cursor : null;
+      if (cursor === null) break;
     }
-    cached = { at: Date.now(), byId };
+  } catch {
+    // Gone, changed, or refused. Carry on with ids: a conversation without
+    // a project LABEL is worth far more than one that failed to collect.
+  }
+  return byId;
+}
+
+async function projectRef(gizmoId: string, token: string): Promise<ProjectRef> {
+  let cached = projectNames;
+  if (cached === null || Date.now() - cached.at >= PROJECT_NAME_TTL_MS) {
+    cached = { at: Date.now(), byId: await loadProjectNames(token) };
     projectNames = cached;
   }
   return { id: gizmoId, name: cached.byId.get(gizmoId) ?? null };
