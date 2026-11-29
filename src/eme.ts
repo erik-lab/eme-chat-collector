@@ -85,6 +85,19 @@ export function explain(status: number, body: string): string {
   const trimmed = body.trim();
   const isHtml = /^<(!doctype|html)/i.test(trimmed);
 
+  // Order matters, and getting it wrong gave a confidently wrong answer.
+  //
+  // A 5xx with an HTML body means the proxy is UP and eMe did not answer:
+  // restarting, overloaded, or briefly down. The URL is right. Reported as
+  // "probably missing its API path", it sends someone to re-check a setting
+  // that was never wrong, while the actual remedy — wait, it will retry —
+  // goes unsaid.
+  if (status >= 500) {
+    return (
+      `${status} — eMe did not answer. It may be restarting or busy; the ` +
+      `next sync will pick up where this one stopped. ${snippet(trimmed)}`
+    );
+  }
   if (isHtml) {
     return (
       `${status} — an HTML page came back, not eMe. A proxy or web server ` +

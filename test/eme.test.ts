@@ -149,7 +149,25 @@ describe("explain", () => {
   it("caps a long body rather than filling the report with it", () => {
     const message = explain(500, "x".repeat(5_000));
 
-    assert.ok(message.length < 400, `message was ${message.length} characters`);
+    assert.ok(message.length < 500, `message was ${message.length} characters`);
+  });
+
+  it("tells a server that did not answer from a wrong address", () => {
+    // These arrive identically — a 5xx from a proxy carries an HTML error
+    // page, exactly like a 404 from one. Reported as "probably missing its
+    // API path", a 503 sends someone to re-check a setting that was never
+    // wrong, while the real remedy, which is to wait, goes unsaid.
+    const down = explain(503, "<html><head><title>503 Service Unavailable</title></head></html>");
+
+    assert.match(down, /did not answer/);
+    assert.match(down, /restarting or busy/);
+    assert.ok(!down.includes("missing its API path"));
+  });
+
+  it("still blames the address for an HTML 404", () => {
+    const wrong = explain(404, '<!DOCTYPE HTML><html><title>404 Not Found</title></html>');
+
+    assert.match(wrong, /missing its API path/);
   });
 });
 

@@ -370,6 +370,61 @@ describe("syncProvider", () => {
     assert.equal(report.truncated, false);
   });
 
+  it("reports work left over when a run stops early on an error", async () => {
+    // A Grok sync sent 6 of 17 and stopped on a 503, and reported
+    // truncated: false — because 17 was under the cap. The flag was
+    // answering "was the batch bigger than the cap" when the question is
+    // "is there more to do", and the two differ exactly when a run is cut
+    // short, which is when the answer matters.
+    stubFetch(ok);
+    const adapter = fakeAdapter({
+      fetchConversation: async (summary: ConversationSummary) => {
+        if (summary.id === "c2") throw new ProviderRequestError("fake", "503");
+        return {
+          id: summary.id,
+          title: summary.id,
+          transcript: "User: hi",
+          startedAt: "2026-11-15T13:00:00.000Z",
+          endedAt: "2026-11-15T13:00:00.000Z",
+          messageCount: 1,
+          model: null,
+          url: "https://fake.test/x",
+        };
+      },
+    });
+
+    const report = await syncProvider(adapter, SETTINGS, { sleep: noSleep });
+
+    assert.equal(report.sent, 1);
+    assert.equal(report.truncated, true, "two of three conversations were never attempted");
+  });
+
+  it("does not report work left over when everything was accounted for", async () => {
+    // An empty conversation is accounted for: there is nothing more to do
+    // with it, so a run that stepped over one is still complete.
+    stubFetch(ok);
+    const adapter = fakeAdapter({
+      fetchConversation: async (summary: ConversationSummary) => {
+        if (summary.id === "c2") throw new ConversationEmpty("fake", summary.id);
+        return {
+          id: summary.id,
+          title: summary.id,
+          transcript: "User: hi",
+          startedAt: "2026-11-15T13:00:00.000Z",
+          endedAt: "2026-11-15T13:00:00.000Z",
+          messageCount: 1,
+          model: null,
+          url: "https://fake.test/x",
+        };
+      },
+    });
+
+    const report = await syncProvider(adapter, SETTINGS, { sleep: noSleep });
+
+    assert.equal(report.empty, 1);
+    assert.equal(report.truncated, false);
+  });
+
   it("paces the per-conversation fetches", async () => {
     stubFetch(ok);
     const pauses: number[] = [];

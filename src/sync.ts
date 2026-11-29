@@ -74,8 +74,14 @@ export interface SyncReport {
   /** The newest `updatedAt` actually sent. The caller stores it. */
   watermark: string | undefined;
   /**
-   * True when the cap stopped the run before it reached the watermark, so the
-   * caller knows to come back rather than treat the sync as complete.
+   * True when work remains: the caller should come back rather than treat
+   * the sync as complete.
+   *
+   * Computed from what the run ACTUALLY got through, not from whether the
+   * batch was bigger than the cap. Those differ whenever a run stops early:
+   * a Grok sync that sent 6 of 17 and stopped on a 503 reported
+   * `truncated: false`, because 17 was under the cap — so the report said
+   * nothing was left over while eleven conversations were.
    */
   truncated: boolean;
 }
@@ -127,7 +133,8 @@ export async function syncProvider(
     messageCounts: [],
     errors: [],
     watermark: options.since,
-    truncated: changed.length > max,
+    // Set properly at the end, from what happened.
+    truncated: false,
   };
 
   // Oldest first, so an interrupted run leaves a watermark it can resume
@@ -211,6 +218,10 @@ export async function syncProvider(
   }
 
   report.messageCounts.sort((a, b) => b - a);
+  // Anything the run did not account for is still to do — whether the cap
+  // stopped it, an error stopped it, or a conversation was left for later.
+  report.truncated =
+    report.sent + report.failed + report.empty + report.skipped < report.changed;
   return report;
 }
 
