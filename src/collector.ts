@@ -65,6 +65,61 @@ export async function heldState(
   }
 }
 
+/**
+ * Tell eMe this installation is collecting a source. Idempotent.
+ *
+ * The other half of Disconnect, and the fix for a source that looked
+ * broken: tick an engine whose history is already complete, sync it, and
+ * nothing arrives — correctly, there is nothing new — so eMe's inventory
+ * went on reading "Not collecting" for ever. An arriving conversation was
+ * the only signal it had, and a caught-up source never produces one.
+ *
+ * Called when an engine is ticked and saved, and again at the start of
+ * every sync. The repeat is deliberate: it self-heals an announcement lost
+ * to a closed laptop or a failed request, so this is something the
+ * extension does rather than something it must not forget.
+ *
+ * `expectedTotal` is the provider's own count, for "7 of 17" in the
+ * client. OMIT it to leave eMe's stored total alone; pass `null` to clear
+ * it. The two differ because this is called at sync START, before anything
+ * has been listed — if an announcement wiped the total, "7 of 17" would
+ * collapse to "7" on every sync.
+ *
+ * Never throws and never blocks a sync. An older eMe does not have this
+ * endpoint, and a 404 from it must not stop conversations being
+ * collected — the announcement is how the inventory reads correctly, not a
+ * precondition for doing the work.
+ */
+export async function confirmCollecting(
+  settings: Settings,
+  source: string,
+  expectedTotal?: number | null,
+): Promise<boolean> {
+  try {
+    const response = await fetch(
+      `${settings.baseUrl}/collector/sources/${encodeURIComponent(source)}`,
+      {
+        method: "PUT",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-API-Key": settings.apiKey,
+        },
+        credentials: "omit",
+        // An ABSENT field tells eMe to keep the total it already has; an
+        // explicit null clears it. So the two cases are built separately
+        // rather than left to `{ expected_total: expectedTotal }`, which
+        // would send null for a caller that passed nothing and wipe the
+        // total on every sync.
+        body: JSON.stringify(expectedTotal === undefined ? {} : { expected_total: expectedTotal }),
+      },
+    );
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 export interface DisconnectResult {
   ok: boolean;
   /** How many conversations eMe kept. Disconnect deletes nothing. */

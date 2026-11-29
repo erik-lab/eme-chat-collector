@@ -22,10 +22,10 @@ import {
   setWatermark,
 } from "./settings.js";
 import { PROVIDERS, providerBySource } from "./providers/index.js";
-import { heldState } from "./collector.js";
+import { confirmCollecting, heldState } from "./collector.js";
 import { pace } from "./pace.js";
 import { shouldContinueSoon } from "./schedule.js";
-import { syncProvider, type SyncReport } from "./sync.js";
+import { syncProvider, watermarkToStore, type SyncReport } from "./sync.js";
 
 const ALARM = "eme-sync";
 const PERIOD_MINUTES = 60;
@@ -210,6 +210,26 @@ async function runOne(source: string): Promise<SyncReport> {
   }
   if (until !== undefined) await clearCooldown(source);
 
+  // Say so before collecting anything.
+  //
+  // eMe cannot otherwise tell a source that is set up and caught up from
+  // one that was never switched on: an arriving conversation was its only
+  // signal, and a source with nothing new produces none. Re-ticking Grok,
+  // syncing, and watching the inventory read "Not collecting" for ever was
+  // exactly that.
+  //
+  // At the start of every sync, not only when the box is ticked, so a lost
+  // announcement heals itself. No total yet — nothing has been listed — so
+  // the field is omitted and eMe keeps whatever was last reported.
+  //
+  // Not awaited for its result: an older eMe has no such endpoint, and a
+  // 404 must not stop conversations being collected.
+  //
+  // Only for a source that is actually switched on. A sync can be asked
+  // for by name, and announcing an engine the user has just unticked would
+  // undo their Disconnect from the other direction.
+  if (settings.enabled.includes(source)) await confirmCollecting(settings, source);
+
   const watermarks = await loadWatermarks();
   let since = watermarks[source];
 
@@ -232,6 +252,17 @@ async function runOne(source: string): Promise<SyncReport> {
 
   const report = await syncProvider(adapter, settings, {
     since,
+    // Disconnect has to stop a run that is already going. The loop pauses
+    // five seconds between conversations, so without this up to a couple
+    // of minutes of sends kept arriving after the button was pressed.
+    //
+    // Settings are re-read from storage each time rather than closed over:
+    // the popup writes the unticked box to storage BEFORE it tells eMe, so
+    // storage is where the current answer is.
+    stillWanted: async () => {
+      const current = await loadSettings();
+      return current !== null && current.enabled.includes(source);
+    },
     // The heartbeat, hung on the pause the loop already takes between
     // conversations. A live run keeps the lock fresh; a worker that dies
     // stops refreshing it and the lock expires in a couple of minutes
@@ -242,8 +273,19 @@ async function runOne(source: string): Promise<SyncReport> {
     },
   });
 
-  if (report.watermark !== undefined && report.watermark !== watermarks[source]) {
-    await setWatermark(source, report.watermark);
+  const nextWatermark = watermarkToStore(report, watermarks[source]);
+  if (nextWatermark !== undefined) await setWatermark(source, nextWatermark);
+
+  // The provider's own count, once this run has actually seen it — only a
+  // full sweep walks the list to the end, which is also the run during
+  // which "7 of 764" is worth showing.
+  //
+  // Not when the run stopped because the source was switched off: that
+  // call would announce it as collecting again and undo the Disconnect
+  // that stopped it, which is the bug this release exists to fix, one
+  // layer up.
+  if (report.providerTotal !== undefined && report.stoppedBecauseDisconnected !== true) {
+    await confirmCollecting(settings, source, report.providerTotal);
   }
   if (report.cooldownMs !== undefined) {
     await setCooldown(source, Date.now() + report.cooldownMs);

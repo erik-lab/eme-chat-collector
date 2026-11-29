@@ -8,7 +8,7 @@
  */
 
 import { ConnectError, buildConnectUrl, grantApiAccess, parseConnectResult } from "./connect.js";
-import { disconnectSource } from "./collector.js";
+import { confirmCollecting, disconnectSource } from "./collector.js";
 import {
   clearWatermark,
   loadSettings,
@@ -81,8 +81,29 @@ $("save").addEventListener("click", async () => {
     return;
   }
 
-  await saveSettings({ baseUrl, apiKey: $<HTMLInputElement>("api-key").value.trim(), enabled });
-  $("status").textContent = "Saved.";
+  const apiKey = $<HTMLInputElement>("api-key").value.trim();
+  await saveSettings({ baseUrl, apiKey, enabled });
+
+  // Tell eMe which engines are on, now, rather than letting it infer them
+  // from conversations arriving later. A ticked engine whose history is
+  // already complete sends nothing, so inference left it reading "Not
+  // collecting" for ever — and a brand-new one did not appear in the
+  // inventory at all until its first conversation landed.
+  //
+  // Best effort. An older eMe has no such endpoint and the save is still a
+  // save; the next sync announces it again anyway.
+  // Re-read rather than reusing the values from the fields: loadSettings is
+  // where the base URL gets its trailing slashes stripped, and a URL ending
+  // in "/" would build ".../v2/api//collector/sources/grok".
+  const saved = await loadSettings();
+  const announced = await Promise.all(
+    enabled.map((source) => (saved === null ? false : confirmCollecting(saved, source))),
+  );
+  const missed = enabled.filter((_, i) => !announced[i]);
+  $("status").textContent =
+    missed.length === 0
+      ? "Saved."
+      : `Saved. eMe was not told about ${missed.join(", ")} — the next sync will tell it.`;
 });
 
 async function requestHostAccess(baseUrl: string): Promise<boolean> {

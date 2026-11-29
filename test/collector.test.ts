@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { disconnectSource, heldState } from "../src/collector.js";
+import { confirmCollecting, disconnectSource, heldState } from "../src/collector.js";
 
 const SETTINGS = { baseUrl: "https://eme.test/v2/api", apiKey: "secret", enabled: [] };
 
@@ -121,5 +121,75 @@ describe("disconnectSource", () => {
     // anywhere: this key can only add conversations.
     assert.equal(calls.length, 1);
     assert.ok(!calls[0]!.url.includes("/objects"));
+  });
+});
+
+describe("confirmCollecting", () => {
+  it("tells eMe this installation is collecting a source", async () => {
+    const calls = stub(() => json({ source: "grok", state: "collecting" }));
+
+    const ok = await confirmCollecting(SETTINGS, "grok");
+
+    assert.equal(ok, true);
+    assert.equal(calls[0]?.init.method, "PUT");
+    assert.match(calls[0]?.url ?? "", /\/collector\/sources\/grok$/);
+  });
+
+  it("omits the total when it has none, so eMe keeps the one it has", async () => {
+    // Called at sync START, before anything has been listed. If the
+    // announcement wiped the total, "7 of 764" would collapse to "7" on
+    // every single sync.
+    const calls = stub(() => json({}));
+
+    await confirmCollecting(SETTINGS, "grok");
+
+    assert.equal(calls[0]?.init.body, "{}");
+  });
+
+  it("sends a total when it has one", async () => {
+    const calls = stub(() => json({}));
+
+    await confirmCollecting(SETTINGS, "grok", 17);
+
+    assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { expected_total: 17 });
+  });
+
+  it("sends an explicit null to retract a total", async () => {
+    // Distinct from omitting it. A provider that has stopped giving a total
+    // must be able to take the old number back, or the client compares a
+    // live count against a figure from last month for ever.
+    const calls = stub(() => json({}));
+
+    await confirmCollecting(SETTINGS, "grok", null);
+
+    assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { expected_total: null });
+    assert.notEqual(calls[0]?.init.body, "{}");
+  });
+
+  it("authenticates with the ingest key, and sends no cookies", async () => {
+    const calls = stub(() => json({}));
+
+    await confirmCollecting(SETTINGS, "grok");
+
+    const headers = calls[0]?.init.headers as Record<string, string>;
+    assert.equal(headers["X-API-Key"], "secret");
+    assert.equal(calls[0]?.init.credentials, "omit");
+  });
+
+  it("reports failure rather than throwing, so an older eMe cannot stop a sync", async () => {
+    // A deployment without this endpoint answers 404 or 405. The
+    // announcement is how the inventory reads correctly — not a
+    // precondition for collecting anything.
+    stub(() => new Response("", { status: 404 }));
+
+    assert.equal(await confirmCollecting(SETTINGS, "grok"), false);
+  });
+
+  it("survives an unreachable eMe", async () => {
+    globalThis.fetch = (async () => {
+      throw new Error("network down");
+    }) as typeof fetch;
+
+    assert.equal(await confirmCollecting(SETTINGS, "grok"), false);
   });
 });

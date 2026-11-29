@@ -31,6 +31,20 @@ export interface SyncOptions {
   delayMs?: number;
   /** Injectable for tests; defaults to a real, jittered wait. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Asked before every conversation: is this source still switched on?
+   *
+   * Without it, Disconnect did not stop a run that was already going. The
+   * loop holds its own settings and pauses five seconds between
+   * conversations, so up to a couple of minutes of sends kept arriving at
+   * eMe after the user had pressed the button — and an arrival used to
+   * clear the disconnect, so the source switched itself back on and looked
+   * like a backend bug.
+   *
+   * Checked per conversation rather than once at the start, because the
+   * whole point is that the answer changes mid-run.
+   */
+  stillWanted?: () => Promise<boolean>;
 }
 
 export interface SyncReport {
@@ -86,6 +100,24 @@ export interface SyncReport {
    * suspended account, which costs far more than a slow backfill.
    */
   cooldownMs?: number;
+  /**
+   * How many conversations the provider says it has, when this run was in
+   * a position to know.
+   *
+   * Only set on a FULL sweep — no watermark, so the list was walked to the
+   * end and its length is the provider's own count. An incremental run
+   * stops paging early by design, so its list length is not a total and
+   * reporting it would mean "7 of 7" during a backfill of 764.
+   *
+   * Undefined therefore means "no claim", which is what the caller sends
+   * to eMe to leave a previously reported total alone.
+   */
+  providerTotal?: number;
+  /**
+   * Set when the run stopped because the source was switched off while it
+   * was going. Not an error: it is Disconnect working.
+   */
+  stoppedBecauseDisconnected?: boolean;
   /**
    * True when work remains: the caller should come back rather than treat
    * the sync as complete.
@@ -161,6 +193,10 @@ export async function syncProvider(
     truncated: false,
   };
 
+  // A full sweep walked the whole list, so its length is the provider's own
+  // count. An incremental one stops early on purpose and has no total.
+  if (options.since === undefined) report.providerTotal = listed.length;
+
   // Oldest first, so an interrupted run leaves a watermark it can resume
   // from. Newest first would advance the watermark past conversations it
   // never sent, and they would never be collected.
@@ -170,6 +206,14 @@ export async function syncProvider(
 
   for (const [index, summary] of batch.entries()) {
     if (index > 0 && delayMs > 0) await sleep(delayMs);
+
+    // Asked after the pause, not before it: the pause is where the five
+    // seconds a user needs to press Disconnect actually elapse.
+    if (options.stillWanted !== undefined && !(await options.stillWanted())) {
+      report.stoppedBecauseDisconnected = true;
+      break;
+    }
+
     try {
       const conversation = await adapter.fetchConversation(summary);
       const result = await upsertConversation(settings, adapter.source, conversation);
@@ -248,11 +292,41 @@ export async function syncProvider(
   }
 
   report.messageCounts.sort((a, b) => b - a);
+  if (report.stoppedBecauseDisconnected === true) {
+    report.errors.push("stopped: this source was switched off while the sync was running");
+  }
   // Anything the run did not account for is still to do — whether the cap
   // stopped it, an error stopped it, or a conversation was left for later.
   report.truncated =
     report.sent + report.failed + report.empty + report.skipped < report.changed;
   return report;
+}
+
+/**
+ * The watermark to store after a run, or undefined to leave it alone.
+ *
+ * A run that was switched off part way through leaves NONE. Disconnect
+ * clears the watermark before it tells eMe, so a run already in flight
+ * would otherwise finish and write one straight back — and the stale
+ * watermark survives the disconnect.
+ *
+ * That is harmless if the owner keeps their conversations and
+ * unrecoverable if they delete them: the next sync would read the stale
+ * mark, conclude nothing older is missing, and never re-collect the
+ * history. Re-sending a few conversations on reconnect is a no-op upsert;
+ * losing a history is not something a later sync can put right.
+ *
+ * A pure function rather than three conditions in the worker, because
+ * `background.ts` registers browser listeners at import and cannot be
+ * imported by a test — the same reason `schedule.ts` exists.
+ */
+export function watermarkToStore(
+  report: SyncReport,
+  previous: string | undefined,
+): string | undefined {
+  if (report.stoppedBecauseDisconnected === true) return undefined;
+  if (report.watermark === undefined || report.watermark === previous) return undefined;
+  return report.watermark;
 }
 
 /**

@@ -10,7 +10,9 @@ import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
 import { disablePacingForTests } from "../src/pace.js";
-import { selectChanged, syncProvider } from "../src/sync.js";
+import { selectChanged, syncProvider, watermarkToStore } from "../src/sync.js";
+import type { SyncReport } from "../src/sync.js";
+import { shouldContinueSoon } from "../src/schedule.js";
 
 // Real waits would make this suite take minutes. The pacing itself is
 // tested by its own assertions, not by sitting through it.
@@ -581,5 +583,173 @@ describe("being rate-limited", () => {
     await syncProvider(adapter, SETTINGS, { sleep: noSleep });
 
     assert.equal(attempts, 1, "it asked once more and then stopped");
+  });
+});
+
+describe("a source switched off mid-run", () => {
+  it("stops sending the moment it is no longer wanted", async () => {
+    // The bug Erik hit from the other end. The loop pauses five seconds
+    // between conversations and held its own settings, so Disconnect did
+    // not stop a run already going — up to a couple of minutes of sends
+    // kept arriving at eMe afterwards, and an arrival used to clear the
+    // disconnect, so the source switched itself back on.
+    const sent = stubFetch(ok);
+    let wanted = true;
+
+    const report = await syncProvider(fakeAdapter(), SETTINGS, {
+      maxConversations: 10,
+      delayMs: 0,
+      stillWanted: async () => {
+        // Still on for the first conversation, off from then on.
+        const answer = wanted;
+        wanted = false;
+        return answer;
+      },
+    });
+
+    assert.equal(report.sent, 1, "one conversation was in flight; the rest must not be sent");
+    assert.equal(sent.length, 1);
+    assert.equal(report.stoppedBecauseDisconnected, true);
+  });
+
+  it("says so in the report rather than looking like a cap", async () => {
+    // Without a line, a run that stopped for this reason is
+    // indistinguishable from one that hit its ceiling.
+    stubFetch(ok);
+
+    const report = await syncProvider(fakeAdapter(), SETTINGS, {
+      delayMs: 0,
+      stillWanted: async () => false,
+    });
+
+    assert.equal(report.sent, 0);
+    assert.match(report.errors.join("\n"), /switched off while the sync was running/);
+  });
+
+  it("does not schedule itself to come straight back", async () => {
+    // shouldContinueSoon requires a clean run. A stop that scheduled a
+    // one-minute continuation would fight the user's Disconnect in a loop.
+    stubFetch(ok);
+
+    const report = await syncProvider(fakeAdapter(), SETTINGS, {
+      delayMs: 0,
+      stillWanted: async () => false,
+    });
+
+    assert.equal(shouldContinueSoon([report]), false);
+  });
+
+  it("keeps the watermark for what it did send", async () => {
+    // Whatever arrived before the stop is in eMe. Dropping the watermark
+    // would re-send it on reconnect; advancing it past what was never sent
+    // would lose the rest.
+    stubFetch(ok);
+    let first = true;
+
+    const report = await syncProvider(fakeAdapter(), SETTINGS, {
+      maxConversations: 10,
+      delayMs: 0,
+      stillWanted: async () => {
+        const answer = first;
+        first = false;
+        return answer;
+      },
+    });
+
+    // The batch is oldest-first, so c1 is the one that got through.
+    assert.equal(report.watermark, "2026-11-15T13:10:00.000Z");
+  });
+
+  it("runs normally when nothing asks it to stop", async () => {
+    // The check is optional: every existing caller passes no predicate.
+    const sent = stubFetch(ok);
+
+    const report = await syncProvider(fakeAdapter(), SETTINGS, { delayMs: 0 });
+
+    assert.equal(report.sent, 3);
+    assert.equal(sent.length, 3);
+    assert.equal(report.stoppedBecauseDisconnected, undefined);
+  });
+});
+
+describe("the provider's own count", () => {
+  it("is reported on a full sweep, where the list length IS the total", async () => {
+    stubFetch(ok);
+
+    const report = await syncProvider(fakeAdapter(), SETTINGS, { delayMs: 0 });
+
+    assert.equal(report.providerTotal, 3);
+  });
+
+  it("is not reported on an incremental run", async () => {
+    // An incremental list stops paging early by design, so its length is
+    // not a total. Reporting it would show "7 of 7" during a backfill of
+    // 764 — worse than showing no total at all.
+    stubFetch(ok);
+
+    const report = await syncProvider(fakeAdapter(), SETTINGS, {
+      since: "2026-11-15T13:15:00.000Z",
+      delayMs: 0,
+    });
+
+    assert.equal(report.providerTotal, undefined);
+    // c3 at 13:30 and c2 at 13:20 are both past the watermark.
+    assert.equal(report.changed, 2, "the run did work; it just cannot claim a total");
+  });
+
+  it("counts everything listed, not what the run got through", async () => {
+    // It is the PROVIDER's count. A capped run that sent two of three is
+    // "2 of 3", which is the whole point.
+    stubFetch(ok);
+
+    const report = await syncProvider(fakeAdapter(), SETTINGS, {
+      maxConversations: 2,
+      delayMs: 0,
+    });
+
+    assert.equal(report.sent, 2);
+    assert.equal(report.providerTotal, 3);
+  });
+});
+
+describe("watermarkToStore", () => {
+  const report = (over: Partial<SyncReport> = {}): SyncReport => ({
+    source: "fake",
+    listed: 3,
+    changed: 3,
+    sent: 3,
+    failed: 0,
+    empty: 0,
+    messageCounts: [],
+    skipped: 0,
+    errors: [],
+    watermark: "2026-11-15T13:30:00.000Z",
+    truncated: false,
+    ...over,
+  });
+
+  it("stores the mark a run reached", () => {
+    assert.equal(watermarkToStore(report(), undefined), "2026-11-15T13:30:00.000Z");
+  });
+
+  it("stores nothing when the mark has not moved", () => {
+    assert.equal(watermarkToStore(report(), "2026-11-15T13:30:00.000Z"), undefined);
+  });
+
+  it("stores nothing when a run was switched off part way through", () => {
+    // Disconnect clears the watermark BEFORE it tells eMe, so a run already
+    // in flight would otherwise finish and write one straight back — and
+    // the stale mark would survive the disconnect.
+    //
+    // Harmless if the owner keeps their conversations. Unrecoverable if
+    // they delete them: the next sync reads the stale mark, concludes
+    // nothing older is missing, and the history is never re-collected.
+    const stopped = report({ stoppedBecauseDisconnected: true });
+
+    assert.equal(watermarkToStore(stopped, undefined), undefined);
+  });
+
+  it("stores nothing when a run reached no mark at all", () => {
+    assert.equal(watermarkToStore(report({ watermark: undefined }), "x"), undefined);
   });
 });

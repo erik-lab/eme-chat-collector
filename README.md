@@ -266,10 +266,25 @@ silently partway.
 A run that errored does **not** come straight back. Something being wrong is
 not a reason to retry it sixty times an hour against someone else's server.
 
+**Save tells eMe which engines are on**, rather than leaving it to work
+that out from conversations arriving later. A ticked engine whose history
+is already complete sends nothing, so inference left it reading "Not
+collecting" for ever — tick Grok, sync, and watch an inventory insist it
+is switched off. The announcement repeats at the start of every sync, so
+one lost to a closed laptop heals itself, and a new engine appears in the
+inventory as soon as you save rather than when its first conversation
+lands.
+
 **Disconnect** (beside each provider) stops collecting that source here
 *and tells eMe*, so the source shows as disconnected in eMe's inventory
 rather than merely going quiet — eMe cannot otherwise tell a browser that
 stopped from an owner who has had a slow week.
+
+It stops a sync that is already running, too. The loop pauses five seconds
+between conversations and used to hold its own copy of the settings, so
+Disconnect left up to a couple of minutes of sends still arriving at eMe
+afterwards — which, at the time, switched the source back on and looked
+like a fault in eMe.
 
 It deletes nothing. eMe keeps the conversations and the report says how
 many; delete them in the eMe client if you want them gone. This key can
@@ -281,6 +296,18 @@ Reconnecting later picks up where eMe left off. The extension asks
 install, a new machine, or after a disconnect — so keeping the data means
 it resumes and deleting it means it collects everything again. Neither
 case needs you to tell it which you chose.
+
+A run cut short by Disconnect stores no watermark at all. Disconnect clears
+it before eMe is told, so a run still in flight would otherwise write one
+straight back — harmless if you keep your conversations, and unrecoverable
+if you delete them, because the next sync would read the stale mark and
+never re-collect the history.
+
+A **full** sweep also reports how many conversations the provider has, so
+eMe can show "7 of 764" while a first sync works through a history.
+Incremental runs stop paging early by design and report no total, which is
+why the number comes from the sweeps that actually walked the whole list
+rather than from a guess.
 
 **Re-send everything** forgets the per-provider watermark, so the next sync
 sends every conversation again. That is for when eMe learns to read a field the
