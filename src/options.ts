@@ -8,7 +8,13 @@
  */
 
 import { ConnectError, buildConnectUrl, grantApiAccess, parseConnectResult } from "./connect.js";
-import { loadSettings, saveSettings, loadWatermarks } from "./settings.js";
+import { disconnectSource } from "./collector.js";
+import {
+  clearWatermark,
+  loadSettings,
+  loadWatermarks,
+  saveSettings,
+} from "./settings.js";
 import { PROVIDERS } from "./providers/index.js";
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -34,6 +40,20 @@ async function render(): Promise<void> {
         ` ${provider.source}${synced === undefined ? " — never synced" : ` — up to ${synced}`}`,
       ),
     );
+
+    // Disconnect, not just unticking.
+    //
+    // Unticking stops this browser quietly; eMe goes on believing the
+    // source is collecting and its row sits there reading "last collected
+    // 3 days ago" with no way to tell that from a slow week. Disconnect
+    // says so, so the inventory can offer to keep or delete what was
+    // collected.
+    const stop = document.createElement("button");
+    stop.textContent = "Disconnect";
+    stop.className = "linkish";
+    stop.addEventListener("click", () => void disconnect(provider.source, box));
+    label.append(document.createTextNode(" "), stop);
+
     list.append(label);
   }
 }
@@ -133,6 +153,42 @@ $("connect").addEventListener("click", async () => {
       error instanceof ConnectError ? error.message : `Could not connect: ${String(error)}`;
   }
 });
+
+/**
+ * Stop collecting one source, and tell eMe.
+ *
+ * Deletes nothing. eMe keeps the conversations and asks the owner, in the
+ * client, whether to keep or delete them — this key can only add
+ * conversations, and giving it the power to wipe a history would undo the
+ * reason for scoping it.
+ */
+async function disconnect(source: string, box: HTMLInputElement): Promise<void> {
+  const settings = await loadSettings();
+  if (settings === null) {
+    $("status").textContent = "Connect to eMe first.";
+    return;
+  }
+  if (!window.confirm(`Stop collecting ${source} in this browser?\n\nNothing is deleted.`)) {
+    return;
+  }
+
+  // Stop locally FIRST. If telling eMe fails, the honest state is that
+  // this browser has stopped — doing it the other way round could leave
+  // eMe told and the extension still collecting, which is the one
+  // combination nobody could diagnose.
+  box.checked = false;
+  await saveSettings({ ...settings, enabled: checkedProviders() });
+  // Reconnecting then asks eMe where to resume, which is right whichever
+  // way the keep-or-delete question is answered.
+  await clearWatermark(source);
+
+  const result = await disconnectSource(settings, source);
+  $("status").textContent = result.ok
+    ? `Stopped collecting ${source}. ${result.retained} conversation(s) kept in eMe — ` +
+      `delete them there if you want them gone.${result.detail ? ` (${result.detail})` : ""}`
+    : `Stopped collecting ${source} here, but eMe was not told: ${result.detail}`;
+  await render();
+}
 
 $("forget").addEventListener("click", async () => {
   await chrome.runtime.sendMessage({ kind: "forget" });

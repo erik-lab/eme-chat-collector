@@ -96,6 +96,20 @@ export async function setCooldown(source: string, until: number): Promise<void> 
   await chrome.storage.local.set({ [COOLDOWN_KEY]: current });
 }
 
+/**
+ * Forget where this source had got to.
+ *
+ * Used on disconnect. Reconnecting then asks eMe where to resume, which is
+ * right whichever way the owner answered the keep-or-delete question: data
+ * kept means it resumes, data deleted means eMe reports nothing and it
+ * collects everything again.
+ */
+export async function clearWatermark(source: string): Promise<void> {
+  const current = await loadWatermarks();
+  delete current[source];
+  await chrome.storage.local.set({ [WATERMARK_KEY]: current });
+}
+
 export async function clearCooldown(source: string): Promise<void> {
   const current = await loadCooldowns();
   delete current[source];

@@ -266,6 +266,22 @@ silently partway.
 A run that errored does **not** come straight back. Something being wrong is
 not a reason to retry it sixty times an hour against someone else's server.
 
+**Disconnect** (beside each provider) stops collecting that source here
+*and tells eMe*, so the source shows as disconnected in eMe's inventory
+rather than merely going quiet — eMe cannot otherwise tell a browser that
+stopped from an owner who has had a slow week.
+
+It deletes nothing. eMe keeps the conversations and the report says how
+many; delete them in the eMe client if you want them gone. This key can
+only add conversations, and giving it the power to wipe a history would
+undo the reason for scoping it.
+
+Reconnecting later picks up where eMe left off. The extension asks
+`GET /collector/state` whenever it has no local watermark — a fresh
+install, a new machine, or after a disconnect — so keeping the data means
+it resumes and deleting it means it collects everything again. Neither
+case needs you to tell it which you chose.
+
 **Re-send everything** forgets the per-provider watermark, so the next sync
 sends every conversation again. That is for when eMe learns to read a field the
 extension was already sending — the stored records are stale but nothing looks

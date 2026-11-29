@@ -22,6 +22,7 @@ import {
   setWatermark,
 } from "./settings.js";
 import { PROVIDERS, providerBySource } from "./providers/index.js";
+import { heldState } from "./collector.js";
 import { pace } from "./pace.js";
 import { shouldContinueSoon } from "./schedule.js";
 import { syncProvider, type SyncReport } from "./sync.js";
@@ -210,8 +211,27 @@ async function runOne(source: string): Promise<SyncReport> {
   if (until !== undefined) await clearCooldown(source);
 
   const watermarks = await loadWatermarks();
+  let since = watermarks[source];
+
+  // No local watermark: ask eMe where to resume.
+  //
+  // That happens on a fresh install, on a new machine, and after a
+  // disconnect. Without this the extension would re-collect an entire
+  // history it already delivered — hundreds of paced requests to discover
+  // nothing changed — and after a DELETE in the client it would do the
+  // opposite and never re-collect what was removed.
+  //
+  // Only when the local one is absent. Preferring eMe's answer always
+  // would mean a mild over-fetch on every single sync, and the local
+  // watermark is both correct and free when it exists.
+  if (since === undefined) {
+    const held = await heldState(settings, [source]);
+    const newest = held?.[source]?.newest;
+    if (newest) since = newest;
+  }
+
   const report = await syncProvider(adapter, settings, {
-    since: watermarks[source],
+    since,
     // The heartbeat, hung on the pause the loop already takes between
     // conversations. A live run keeps the lock fresh; a worker that dies
     // stops refreshing it and the lock expires in a couple of minutes
