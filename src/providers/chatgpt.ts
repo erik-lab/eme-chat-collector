@@ -244,7 +244,36 @@ export function parseConversationList(payload: unknown): ConversationSummary[] {
  * hidden — so most of what arrives is not conversation, and keeping it would
  * mean embedding tool plumbing into the user's own search index.
  */
-export function parseMessages(payload: unknown): Message[] {
+/**
+ * Why a record was skipped, tallied so a conversation that yields nothing
+ * can say what it was made of.
+ *
+ * "yielded no visible messages" on its own is unactionable: five separate
+ * checks below drop records, and the error named none of them. Three
+ * ChatGPT conversations failed that way in one sync and there was no way
+ * to tell a canvas session from a hidden memory write without opening the
+ * provider's own API by hand.
+ *
+ * Collected on every parse rather than reconstructed on failure: a second
+ * function mirroring these checks would drift from them, and the cost is a
+ * few Map writes against a network fetch.
+ */
+export type SkipTally = Map<string, number>;
+
+/** "content_type=code x8, hidden x2" — the shape of a conversation we dropped. */
+export function describeSkips(tally: SkipTally): string {
+  if (tally.size === 0) return "nothing was skipped";
+  return [...tally.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([reason, count]) => `${reason} x${count}`)
+    .join(", ");
+}
+
+export function parseMessages(payload: unknown, skipped?: SkipTally): Message[] {
+  const note = (reason: string): void => {
+    if (skipped) skipped.set(reason, (skipped.get(reason) ?? 0) + 1);
+  };
+
   const rows = (payload as { messages?: unknown } | null)?.messages;
   if (!Array.isArray(rows)) {
     throw new ProviderShapeError("chatgpt", "conversation response has no `messages` array");
@@ -255,18 +284,42 @@ export function parseMessages(payload: unknown): Message[] {
     const id = typeof row?.id === "string" ? row.id : null;
     const role = row?.author?.role;
     const createdAt = isoFromEpoch(row?.create_time);
-    if (id === null || typeof role !== "string" || !VISIBLE_ROLES.has(role)) continue;
-    if (createdAt === null) continue;
+    if (id === null) {
+      note("no-id");
+      continue;
+    }
+    if (typeof role !== "string" || !VISIBLE_ROLES.has(role)) {
+      note(`role=${typeof role === "string" ? role : "missing"}`);
+      continue;
+    }
+    if (createdAt === null) {
+      note("no-create-time");
+      continue;
+    }
 
     // The UI hides these; so do we. They are memory writes, tool scaffolding
     // and system notes that a person never saw.
-    if (row?.metadata?.is_visually_hidden_from_conversation === true) continue;
+    if (row?.metadata?.is_visually_hidden_from_conversation === true) {
+      note("hidden");
+      continue;
+    }
 
     // Addressed to a tool rather than to the person. "all" means visible.
-    if (typeof row?.recipient === "string" && row.recipient !== "all") continue;
+    if (typeof row?.recipient === "string" && row.recipient !== "all") {
+      note(`recipient=${row.recipient}`);
+      continue;
+    }
 
     const text = visibleText(row?.content);
-    if (text === null) continue;
+    if (text === null) {
+      // The content type is the actionable half: a conversation that is all
+      // `code` or all `thoughts` is one the allowlist could be widened for,
+      // while an allowed type holding no text is a different thing entirely.
+      const type = (row?.content as { content_type?: unknown } | null)?.content_type;
+      const named = typeof type === "string" ? type : "none";
+      note(VISIBLE_CONTENT_TYPES.has(named) ? `empty-${named}` : `content_type=${named}`);
+      continue;
+    }
 
     messages.push({
       id,
@@ -310,12 +363,21 @@ export function buildConversation(
   const raw = (payload as { messages?: unknown[] } | null)?.messages ?? [];
   if (raw.length === 0) throw new ConversationEmpty("chatgpt", id);
 
-  const messages = parseMessages(payload);
+  const skipped: SkipTally = new Map();
+  const messages = parseMessages(payload, skipped);
   if (messages.length === 0) {
     // Records present, none readable. Not an empty chat — more likely the
     // content allowlist has fallen behind a new block type, which is worth
     // hearing about rather than filing under "nothing to collect".
-    throw new ProviderShapeError("chatgpt", `conversation ${id} yielded no visible messages`);
+    //
+    // The tally is the whole point of the message. Without it this reads
+    // "something was wrong with one of your conversations" and the only way
+    // forward is to open the provider's API by hand.
+    throw new ProviderShapeError(
+      "chatgpt",
+      `conversation ${id} yielded no visible messages from ${raw.length} record(s): ` +
+        describeSkips(skipped),
+    );
   }
 
   const detail = payload as { title?: unknown; default_model_slug?: unknown };

@@ -14,16 +14,18 @@ import { describe, it } from "node:test";
 import {
   buildConversation,
   chatgpt,
-  forgetProjectNames,
-  projectNameOf,
   conversationUrl,
+  describeSkips,
+  forgetProjectNames,
   isoFromEpoch,
   parseConversationList,
   parseMessages,
+  projectNameOf,
   requireWholeConversation,
   visibleText,
 } from "../src/providers/chatgpt.js";
 import { ConversationEmpty, ProviderShapeError } from "../src/types.js";
+import type { ConversationSummary } from "../src/types.js";
 
 const LIST = {
   items: [
@@ -789,5 +791,108 @@ describe("looking up project names", () => {
 
     // Capped, and the conversation still collected with its id.
     assert.deepEqual(conversation.project, { id: "g-p-abc", name: null });
+  });
+});
+
+describe("a conversation that yields nothing says what it was made of", () => {
+  // "yielded no visible messages" on its own is unactionable: five separate
+  // checks drop records and the error named none of them. Three ChatGPT
+  // conversations failed that way in one sync, and there was no way to tell
+  // a canvas session from a hidden memory write without opening the
+  // provider's API by hand.
+
+  const summary: ConversationSummary = {
+    id: "c1",
+    title: "c1",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  };
+
+  const record = (over: Record<string, unknown> = {}) => ({
+    id: "m1",
+    author: { role: "assistant" },
+    create_time: 1764547200,
+    recipient: "all",
+    content: { content_type: "text", parts: ["hello"] },
+    ...over,
+  });
+
+  const detail = (messages: unknown[]) => ({
+    conversation_id: "c1",
+    title: "c1",
+    create_time: 1764547200,
+    update_time: 1764547200,
+    messages,
+  });
+
+  function failureFor(messages: unknown[]): string {
+    try {
+      buildConversation(summary, detail(messages), "c1");
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    return "(no error thrown)";
+  }
+
+  it("names an unsupported content type, which is the actionable half", () => {
+    // The case most likely behind a real failure: a canvas or code session,
+    // where widening the allowlist is a decision someone can actually make.
+    const message = failureFor([
+      record({ content: { content_type: "code", parts: ["print(1)"] } }),
+      record({ id: "m2", content: { content_type: "code", parts: ["print(2)"] } }),
+    ]);
+
+    assert.match(message, /content_type=code x2/);
+  });
+
+  it("counts each reason separately", () => {
+    const message = failureFor([
+      record({ content: { content_type: "thoughts", parts: ["hm"] } }),
+      record({ id: "m2", metadata: { is_visually_hidden_from_conversation: true } }),
+      record({ id: "m3", recipient: "python" }),
+    ]);
+
+    assert.match(message, /content_type=thoughts x1/);
+    assert.match(message, /hidden x1/);
+    assert.match(message, /recipient=python x1/);
+  });
+
+  it("distinguishes an allowed type holding no text from an unsupported one", () => {
+    // Different problems: one is a conversation of images, the other is a
+    // block type nobody has taught the adapter about.
+    const message = failureFor([record({ content: { content_type: "text", parts: [] } })]);
+
+    assert.match(message, /empty-text x1/);
+    assert.doesNotMatch(message, /content_type=text/);
+  });
+
+  it("names a role the adapter does not treat as dialogue", () => {
+    const message = failureFor([record({ author: { role: "tool" } })]);
+
+    assert.match(message, /role=tool x1/);
+  });
+
+  it("says how many records there were, so none-of-many is distinguishable", () => {
+    const message = failureFor([
+      record({ content: { content_type: "code", parts: ["x"] } }),
+      record({ id: "m2", content: { content_type: "code", parts: ["y"] } }),
+      record({ id: "m3", content: { content_type: "code", parts: ["z"] } }),
+    ]);
+
+    assert.match(message, /from 3 record\(s\)/);
+  });
+
+  it("still parses a normal conversation, and tallies nothing", () => {
+    const tally = new Map<string, number>();
+    const messages = parseMessages(detail([record()]), tally);
+
+    assert.equal(messages.length, 1);
+    assert.equal(tally.size, 0);
+    assert.equal(describeSkips(tally), "nothing was skipped");
+  });
+
+  it("collects nothing when no tally is passed", () => {
+    // The hot path passes none; it must not throw for want of one.
+    assert.equal(parseMessages(detail([record()])).length, 1);
   });
 });
