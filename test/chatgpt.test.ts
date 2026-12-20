@@ -896,3 +896,114 @@ describe("a conversation that yields nothing says what it was made of", () => {
     assert.equal(parseMessages(detail([record()])).length, 1);
   });
 });
+
+describe("a conversation with pictures and no words", () => {
+  // Two real ChatGPT conversations failed a sync entirely because of this:
+  // `multimodal_text` records whose parts hold only image pointers. Every
+  // record was skipped, and the conversation was reported as yielding no
+  // visible messages — ten records of it in one case.
+  //
+  // A wordless conversation still has a title, a date and a shape, and this
+  // project exists to put a person's own material where they can find it.
+
+  const imagePart = { content_type: "image_asset_pointer", asset_pointer: "file-service://x" };
+
+  it("is collected, with a placeholder instead of nothing", () => {
+    const text = visibleText({ content_type: "multimodal_text", parts: [imagePart] });
+
+    assert.equal(text, "[image]");
+  });
+
+  it("keeps one line per part, so ten images do not read as one", () => {
+    const text = visibleText({
+      content_type: "multimodal_text",
+      parts: [imagePart, imagePart, imagePart],
+    });
+
+    assert.equal(text, "[image]\n[image]\n[image]");
+  });
+
+  it("leaves a message that HAS words exactly as it was", () => {
+    // The blast radius this guards: every existing multimodal transcript.
+    const text = visibleText({
+      content_type: "multimodal_text",
+      parts: ["look at this", imagePart],
+    });
+
+    assert.equal(text, "look at this");
+  });
+
+  it("labels from the part's own content_type rather than assuming an image", () => {
+    // The shape of these objects is the provider's and it changes. A
+    // transcript confidently calling a video an image is worse than one
+    // that says "attachment".
+    assert.equal(
+      visibleText({ content_type: "multimodal_text", parts: [{ content_type: "audio_asset_pointer" }] }),
+      "[audio]",
+    );
+    assert.equal(
+      visibleText({ content_type: "multimodal_text", parts: [{ content_type: "video_container" }] }),
+      "[video]",
+    );
+    assert.equal(
+      visibleText({ content_type: "multimodal_text", parts: [{ content_type: "something_new" }] }),
+      "[attachment: something_new]",
+    );
+    assert.equal(
+      visibleText({ content_type: "multimodal_text", parts: [{ nothing: true }] }),
+      "[attachment]",
+    );
+  });
+
+  it("still reports nothing when the parts are genuinely empty", () => {
+    // An empty list is not an attachment. This must stay null or an unused
+    // chat becomes a transcript of "[attachment]".
+    assert.equal(visibleText({ content_type: "multimodal_text", parts: [] }), null);
+    assert.equal(visibleText({ content_type: "text", parts: [""] }), null);
+  });
+
+  it("does not rescue a content type that is not allowed", () => {
+    // Widening the allowlist is a separate decision. An image inside a
+    // `code` block is still not dialogue.
+    assert.equal(visibleText({ content_type: "code", parts: [imagePart] }), null);
+  });
+
+  it("turns a whole image-only conversation into a real record", () => {
+    const summary: ConversationSummary = {
+      id: "pics",
+      title: "Logo concepts",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    };
+    const conversation = buildConversation(
+      summary,
+      {
+        conversation_id: "pics",
+        title: "Logo concepts",
+        create_time: 1764547200,
+        update_time: 1764547200,
+        messages: [
+          {
+            id: "m1",
+            author: { role: "user" },
+            create_time: 1764547200,
+            recipient: "all",
+            content: { content_type: "multimodal_text", parts: [imagePart] },
+          },
+          {
+            id: "m2",
+            author: { role: "assistant" },
+            create_time: 1764547260,
+            recipient: "all",
+            content: { content_type: "multimodal_text", parts: [imagePart, imagePart] },
+          },
+        ],
+      },
+      "pics",
+    );
+
+    assert.equal(conversation.messageCount, 2);
+    assert.equal(conversation.title, "Logo concepts");
+    assert.match(conversation.transcript, /\[image\]/);
+  });
+});

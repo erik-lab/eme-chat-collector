@@ -12,12 +12,41 @@ function buildId() {
   let revision = "unknown";
   try {
     const sha = execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
-    const dirty = execSync("git status --porcelain", { encoding: "utf8" }).trim() !== "";
-    revision = dirty ? `${sha}-dirty` : sha;
+    revision = `${sha}${describeDirt()}`;
   } catch {
     // Built outside a checkout. Nothing to say, so say nothing.
   }
   return `${revision} built ${new Date().toISOString()}`;
+}
+
+/**
+ * "-dirty(2 modified, 1 untracked)", or "" for a clean tree.
+ *
+ * A bare "-dirty" says the build is not exactly its commit and nothing
+ * else, which has twice sent someone looking for a local change that was a
+ * stray untracked file -- `git status --porcelain` counts those too, and an
+ * untracked scratch file does not alter the bundle at all.
+ *
+ * Saying which, and how many, costs one more git call and ends the
+ * guessing: "1 untracked" is almost always noise, while "3 modified" is a
+ * build whose source is not what the commit says it is.
+ */
+function describeDirt() {
+  const lines = execSync("git status --porcelain", { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => line.trim() !== "");
+  if (lines.length === 0) return "";
+
+  let untracked = 0;
+  let modified = 0;
+  for (const line of lines) {
+    if (line.startsWith("??")) untracked += 1;
+    else modified += 1;
+  }
+  const parts = [];
+  if (modified > 0) parts.push(`${modified} modified`);
+  if (untracked > 0) parts.push(`${untracked} untracked`);
+  return `-dirty(${parts.join(", ")})`;
 }
 
 // One bundle per extension entry point. No framework, no CSS pipeline: the

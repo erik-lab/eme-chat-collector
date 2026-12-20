@@ -349,7 +349,44 @@ export function visibleText(content: unknown): string | null {
     .filter((part): part is string => typeof part === "string")
     .join("\n")
     .trim();
-  return text === "" ? null : text;
+  if (text !== "") return text;
+
+  // No words, but something was there.
+  //
+  // Dropping these lost whole conversations: a chat of uploaded photos or
+  // generated images has `multimodal_text` records whose parts hold only
+  // pointers, every record is skipped, and `buildConversation` then reports
+  // a conversation that "yielded no visible messages" — two of them in one
+  // real sync, ten records of it in one case.
+  //
+  // A wordless conversation still has a title, a date and a shape, and this
+  // project exists to put a person's own material where they can find it.
+  // Collecting it with a placeholder beats discarding it; what it must not
+  // do is invent words that were never said.
+  //
+  // Only when there is NO text, so a message that has both keeps exactly
+  // the transcript it had before.
+  const placeholders = block.parts.filter((part) => part !== null && typeof part === "object");
+  if (placeholders.length === 0) return null;
+  return placeholders.map(describePart).join("\n");
+}
+
+/**
+ * A non-string content part, as one line of transcript.
+ *
+ * Labelled from the part's own `content_type` rather than assumed to be an
+ * image: the shape of these objects is the provider's, it changes, and the
+ * last thing this adapter needs is a transcript confidently calling a
+ * video an image. Anything unrecognised reads as an attachment, which is
+ * true of everything.
+ */
+function describePart(part: unknown): string {
+  const type = (part as { content_type?: unknown } | null)?.content_type;
+  if (typeof type !== "string") return "[attachment]";
+  if (type.includes("image")) return "[image]";
+  if (type.includes("audio")) return "[audio]";
+  if (type.includes("video")) return "[video]";
+  return `[attachment: ${type}]`;
 }
 
 /** Everything above, assembled into the record eMe stores. */
